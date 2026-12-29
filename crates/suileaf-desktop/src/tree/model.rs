@@ -180,6 +180,7 @@ struct Note<'a> {
     row: Row,
     parent: &'a str,
     stamp: Option<i64>,
+    tree_order: u64,
 }
 
 fn sorted_notes(input: &Value) -> Result<Vec<Note<'_>>> {
@@ -194,7 +195,17 @@ fn sorted_notes(input: &Value) -> Result<Vec<Note<'_>>> {
         } else {
             (updated(raw), field(raw, "parentId"))
         };
-        entries.push(Note { row, parent, stamp });
+        let tree_order = if row.locked {
+            u64::MAX
+        } else {
+            raw["treeOrder"].as_u64().unwrap_or(u64::MAX)
+        };
+        entries.push(Note {
+            row,
+            parent,
+            stamp,
+            tree_order,
+        });
     }
     entries.sort_unstable_by(|a, b| {
         a.row
@@ -329,7 +340,15 @@ impl Index {
         Ok(())
     }
 
-    fn flatten(mut self, items: &mut Vec<Row>) {
+    fn flatten(mut self, items: &mut Vec<Row>, book_order: &Value) {
+        let ranks: HashMap<_, _> = book_order
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .enumerate()
+            .map(|(rank, path)| (path, rank))
+            .collect();
         let root = &self.folders[0];
         items.push(Row::header(
             "notebooks",
@@ -347,7 +366,16 @@ impl Index {
                     items.push(folder);
                 }
                 stack.push((index, true));
-                stack.extend(node.children.values().rev().map(|&index| (index, false)));
+                let mut children: Vec<_> = node.children.values().copied().collect();
+                children.sort_by_key(|&i| {
+                    self.folders[i]
+                        .row
+                        .as_ref()
+                        .and_then(|r| ranks.get(r.path.as_str()))
+                        .copied()
+                        .unwrap_or(usize::MAX)
+                });
+                stack.extend(children.into_iter().rev().map(|index| (index, false)));
             }
         }
     }
@@ -373,6 +401,11 @@ impl Model {
             } else {
                 roots.push(i);
             }
+        }
+
+        // 只重排同一级的索引。「最近」与「收藏」仍使用按修改时间排列的快照。
+        for group in std::iter::once(&mut roots).chain(&mut children) {
+            group.sort_by_key(|&i| entries[i].tree_order);
         }
 
         // 快捷分组只显示入口。折叠键、子文档计数和深度属于笔记本里的本体。
@@ -403,7 +436,7 @@ impl Model {
             }
         }
 
-        // 同层顺序沿用快照排序。倒序压栈后以先序展开，折叠只需跳过更深的连续行。
+        // 倒序压栈后以先序展开，折叠只需跳过更深的连续行。
         let mut stack: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
         while let Some((i, depth)) = stack.pop() {
             let mut row = documents[i].take().context("文档层级重复")?;
@@ -415,7 +448,17 @@ impl Model {
     }
 
     /// 从同一库的快照构建顺序稳定的树。快照无法完整表达时返回错误，不沿用过期的可编辑身份。
+    #[cfg(test)]
     pub(super) fn build(notes: &Value, tables: &Value, notebooks: &Value) -> Result<Model> {
+        Self::ordered(notes, tables, notebooks, &Value::Null)
+    }
+
+    pub(super) fn ordered(
+        notes: &Value,
+        tables: &Value,
+        notebooks: &Value,
+        book_order: &Value,
+    ) -> Result<Model> {
         let mut index = Index::new();
         for book in records(notebooks)? {
             if book["locked"] != true {
@@ -449,18 +492,16 @@ impl Model {
             }
             index.add(sheet)?;
         }
-        index.flatten(&mut model.items);
+        index.flatten(&mut model.items, book_order);
         Ok(model)
     }
 
     /// 展开目标所在的分组及祖先，保留目标本身和其他分支的折叠状态。
     /// 未找到目标或该分支已可见时返回 false。
     pub(super) fn reveal(&self, id: &str, collapsed: &mut HashSet<String>) -> bool {
-        let Some(at) = self
-            .items
-            .iter()
-            .rposition(|r| r.kind == Kind::Note && r.id == id && !r.key.is_empty())
-        else {
+        let Some(at) = self.items.iter().rposition(|r| {
+            matches!(r.kind, Kind::Note | Kind::Folder) && r.id == id && !r.key.is_empty()
+        }) else {
             return false;
         };
         let mut changed = collapsed.remove("notebooks");
@@ -650,6 +691,34 @@ mod tests {
         assert_eq!(note_label(&day), "29日");
         day["title"] = json!("秋日傍晚");
         assert_eq!(note_label(&day), "秋日傍晚");
+    }
+
+    #[test]
+    fn tree_orders_siblings_without_disturbing_shortcuts_or_splitting_branches() -> Result<()> {
+        let model = Model::build(
+            &json!([
+                {"id":"year","title":"2032","path":"日记","treeOrder":5},
+                {"id":"oct","title":"10月","path":"日记","parentId":"year","treeOrder":4},
+                {"id":"feb","title":"2月","path":"日记","parentId":"year","treeOrder":3},
+                {"id":"last","date":"2032-02-23","path":"日记","parentId":"feb","favorite":true,"treeOrder":2},
+                {"id":"first","date":"2032-02-01","path":"日记","parentId":"feb","favorite":true,"treeOrder":0},
+                {"id":"other","date":"2032-10-01","path":"日记","parentId":"oct","treeOrder":1}
+            ]),
+            &json!([]),
+            &json!([]),
+        )?;
+        let all = rows(&model, &[]);
+        let order = all
+            .iter()
+            .filter(|row| row.kind == Kind::Note && !row.key.is_empty())
+            .map(|row| row.id.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(order, ["year", "feb", "first", "last", "oct", "other"]);
+        assert_eq!(all[1].id, "other");
+        let favorites = all.iter().position(|row| row.key == "favorites").unwrap();
+        assert_eq!(all[favorites + 1].id, "last");
+        assert_eq!(all[favorites + 2].id, "first");
+        Ok(())
     }
 
     #[test]

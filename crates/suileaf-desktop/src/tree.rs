@@ -30,6 +30,7 @@ struct Edit {
 #[derive(Default)]
 pub struct SidebarTree {
     model: Model,
+    token: String,
     rows: Vec<Row>,
     collapsed: HashSet<String>,
     vault_id: Value,
@@ -66,10 +67,15 @@ impl SidebarTree {
         }
         self.vault_id = ctx.status["vaultId"].clone();
         let model = ctx.call(json!({"op":"sidebar"})).and_then(|snapshot| {
-            Model::build(
+            self.token = snapshot["treeToken"]
+                .as_str()
+                .context("缺少目录版本")?
+                .to_owned();
+            Model::ordered(
                 &snapshot["notes"],
                 &snapshot["tables"],
                 &snapshot["notebooks"],
+                &snapshot["bookOrder"],
             )
         });
         // 同步或加锁后读取失败时不沿用上次的可见标题。
