@@ -71,7 +71,7 @@ struct WritingDesk: View {
     @EnvironmentObject private var model: SuiModel
 
     var body: some View {
-        NoteEditor(note: model.presented?.note ?? [:])
+        NoteEditor(note: model.presented?.note ?? [:], parentRevision: model.presented?.parentRevision)
             .id(model.presented?.id)
             .disabled(model.switching)
             .sheet(isPresented: $model.showLibrary) {

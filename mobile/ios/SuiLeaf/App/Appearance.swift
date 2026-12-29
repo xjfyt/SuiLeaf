@@ -80,27 +80,16 @@ struct AppearanceControls: View {
                 ForEach(LeafMode.allCases) { mode in Text(mode.title).tag(mode) }
             } label: { Label("外观", systemImage: "circle.lefthalf.filled") }
 
-            LabeledContent {
-                HStack(spacing: 0) {
-                    ForEach(LeafAccent.allCases) { accent in
-                        let selected = model.appearance.accent == accent
-                        Button {
-                            Task { await model.setAppearance(LeafAppearance(mode: model.appearance.mode, accent: accent)) }
-                        } label: {
-                            Circle().fill(accent.color).frame(width: 26, height: 26)
-                                .overlay {
-                                    if selected {
-                                        Image(systemName: "checkmark").font(.system(size: 13, weight: .bold))
-                                            .foregroundStyle(.white)
-                                    }
-                                }
-                                .frame(width: 44, height: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(accent.title)
-                        .accessibilityAddTraits(selected ? .isSelected : [])
+            Picker(selection: Binding(get: { model.appearance.accent }, set: { accent in
+                Task { await model.setAppearance(LeafAppearance(mode: model.appearance.mode, accent: accent)) }
+            })) {
+                ForEach(LeafAccent.allCases) { accent in
+                    Label {
+                        Text(accent.title)
+                    } icon: {
+                        Image(systemName: "circle.fill").foregroundStyle(accent.color)
                     }
+                    .tag(accent)
                 }
             } label: { Label("强调色", systemImage: "paintpalette") }
         }

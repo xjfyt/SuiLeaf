@@ -3,6 +3,8 @@ import SwiftUI
 struct OpenPage: Identifiable {
     let id = UUID()
     let note: Object
+    // New children carry the clicked parent's revision outside the document.
+    let parentRevision: String?
 }
 
 @MainActor
@@ -23,6 +25,7 @@ final class SuiModel: ObservableObject {
     @Published private(set) var locking = false
     @Published private(set) var sealedFailure = false
     @Published private(set) var presented: OpenPage?
+    var currentNoteID = ""
     @Published private(set) var switching = false
     @Published var showLibrary = false
     @Published var message: String?
@@ -57,10 +60,29 @@ final class SuiModel: ObservableObject {
     }
 
     func call(_ request: Object) async throws -> Any {
+        try await dispatch(request, flushingImport: false)
+    }
+
+    // An imported draft can carry a projected path. The lock flush must retrieve
+    // its own original without allowing any other reads while the session closes.
+    func originalForSave(id: String, revision: String, password: String?) async throws -> Object {
+        guard unlocked, !sealedFailure, !id.isEmpty, !revision.isEmpty else { throw CancellationError() }
+        var request: Object = ["op":"get", "id":id]
+        if let password { request["password"] = password }
+        guard let note = try await dispatch(request, flushingImport: id == currentNoteID) as? Object,
+              note.string("id") == id, note.string("rev") == revision,
+              note.string("kind") == "note", !note.flag("deleted"), !note.flag("conflict") else {
+            throw HostError("导入的文档已发生变化，请保留草稿并刷新。")
+        }
+        return note
+    }
+
+    private func dispatch(_ request: Object, flushingImport: Bool) async throws -> Any {
         let ticket = permit
         let op = request.string("op")
         guard !sealedFailure || op == "verifyPassword" else { throw CancellationError() }
-        guard !locking || op == "save" else { throw CancellationError() }
+        guard !locking || op == "save" || (flushingImport && op == "get" && request.string("id") == currentNoteID)
+        else { throw CancellationError() }
         if ["unlock", "create", "recover", "bootstrap", "restoreBackup"].contains(op) {
             guard !unlocked, UIApplication.shared.applicationState != .background else {
                 throw CancellationError()
@@ -156,15 +178,49 @@ final class SuiModel: ObservableObject {
         } catch { report(error) }
     }
 
-    func openNote(_ note: Object) {
+    func createChild(of parent: Object) {
+        guard parent.string("kind") == "note", !parent.flag("locked"), !parent.flag("deleted"),
+              !parent.flag("conflict"), !parent.string("id").isEmpty, !parent.string("rev").isEmpty else { return }
+        openNote(["parentId":parent.string("id")], parentRevision: parent.string("rev"))
+    }
+
+    func setDocumentIcon(_ icon: String, on note: LibraryNote) async throws {
+        let epoch = sessionEpoch
+        let revision = note.object.string("rev")
+        guard unlocked, !locking, !sealedFailure, !switching, !note.id.isEmpty, !revision.isEmpty,
+              !note.locked, !note.object.flag("conflict"), !note.object.flag("deleted"),
+              note.object.string("icon") != icon else { return }
+        try await flush?()
+        guard unlocked, !locking, !sealedFailure, epoch == sessionEpoch else { throw CancellationError() }
+        // Only read a full, live note. A tree snapshot can be projected or stale.
+        let latest = try await object(["op":"get","id":note.id])
+        guard unlocked, !locking, !sealedFailure, epoch == sessionEpoch else { throw CancellationError() }
+        guard latest.string("id") == note.id, latest.string("rev") == revision, latest.string("kind") == "note",
+              !latest.flag("deleted"), !latest.flag("locked"), !latest.flag("conflict") else {
+            throw HostError("文档已发生变化，请刷新后重试。")
+        }
+        var fields = latest
+        fields["icon"] = icon
+        let saved = try await object(["op":"save", "id":note.id, "rev":revision, "kind":"note", "data":fields])
+        guard epoch == sessionEpoch else { throw CancellationError() }
+        guard saved.string("id") == note.id, !saved.string("rev").isEmpty, saved.string("icon") == icon
+        else { throw HostError("未能核对图标，请刷新后重试。") }
+        await refresh()
+    }
+
+    func openNote(_ note: Object, parentRevision: String? = nil) {
         guard unlocked, !locking, !sealedFailure, !switching else { return }
-        if flush == nil { select(note); return }
-        Task { await switchToNote(note) }
+        if flush == nil { select(note, parentRevision: parentRevision); return }
+        let epoch = sessionEpoch
+        Task {
+            guard sessionEpoch == epoch else { return }
+            await switchToNote(note, parentRevision: parentRevision)
+        }
     }
 
     /// Commit the current editor before replacing its view identity. A failed write
     /// must leave the same draft on screen. Never carry decrypted protected data across.
-    func switchToNote(_ note: Object) async {
+    func switchToNote(_ note: Object, parentRevision: String? = nil) async {
         guard unlocked, !locking, !sealedFailure, !switching else { return }
         let epoch = sessionEpoch
         switching = true
@@ -172,7 +228,7 @@ final class SuiModel: ObservableObject {
         do {
             try await flush?()
             guard epoch == sessionEpoch, unlocked, !locking, !sealedFailure else { return }
-            select(note)
+            select(note, parentRevision: parentRevision)
         } catch {
             guard epoch == sessionEpoch else { return }
             showLibrary = false
@@ -180,10 +236,21 @@ final class SuiModel: ObservableObject {
         }
     }
 
-    private func select(_ note: Object) {
+    private func select(_ note: Object, parentRevision: String?) {
         let id = note.string("id")
         let selected: Object
-        if id.isEmpty {
+        if let parentRevision {
+            let parentID = note.string("parentId")
+            guard id.isEmpty, !parentID.isEmpty, !parentRevision.isEmpty,
+                  let parent = notes.first(where: { $0.string("id") == parentID }),
+                  !parent.flag("locked"), !parent.flag("deleted"), !parent.flag("conflict"),
+                  parent.string("rev") == parentRevision else {
+                showLibrary = false
+                report(HostError("上级文档已发生变化，请刷新后再试。"))
+                return
+            }
+            selected = ["path":parent.string("path"), "parentId":parentID]
+        } else if id.isEmpty {
             selected = note
         } else {
             guard let current = notes.first(where: { $0.string("id") == id }) else {
@@ -194,7 +261,8 @@ final class SuiModel: ObservableObject {
         }
         flush = nil
         showLibrary = false
-        presented = OpenPage(note: selected)
+        currentNoteID = id
+        presented = OpenPage(note: selected, parentRevision: parentRevision)
     }
 
     func report(_ error: Error) {
@@ -221,6 +289,7 @@ final class SuiModel: ObservableObject {
                 throw HostError("锁定尚未完成。")
             }
             presented = nil
+            currentNoteID = ""
             showLibrary = false
             flush = nil
             notes.removeAll()

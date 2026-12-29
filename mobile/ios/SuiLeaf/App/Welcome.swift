@@ -27,7 +27,9 @@ struct Welcome: View {
             GeometryReader { proxy in
                 ScrollView {
                     VStack(spacing: 34) {
-                        hero
+                        if !textSize.isAccessibilitySize {
+                            MistyPeaks().frame(height: 144)
+                        }
                         controls
                     }
                     .frame(maxWidth: 405)
@@ -48,18 +50,6 @@ struct Welcome: View {
         .onChange(of: phase) { _, next in
             if next != .active { revealed = false }
             if next == .background { clearFields() }
-        }
-    }
-
-    private var hero: some View {
-        VStack(spacing: 7) {
-            if !textSize.isAccessibilitySize {
-                MistyPeaks().frame(height: 144)
-            }
-            Text("岁笺").font(.system(.largeTitle, design: .serif, weight: .semibold))
-                .tracking(3).foregroundStyle(Color.ink)
-            Text("SUILEAF").font(.caption2.weight(.semibold)).tracking(3.8)
-                .foregroundStyle(Color.pine).accessibilityHidden(true)
         }
     }
 

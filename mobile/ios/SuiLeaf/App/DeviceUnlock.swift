@@ -27,7 +27,7 @@ enum DeviceUnlock {
     static func store(_ password: String) async throws {
         let context = LAContext()
         let approved = try await context.evaluatePolicy(.deviceOwnerAuthenticationWithBiometrics,
-                                                        localizedReason: "启用岁笺快捷解锁")
+                                                        localizedReason: "为笔记库启用快捷解锁")
         guard approved else { throw CancellationError() }
         guard let policy = SecAccessControlCreateWithFlags(nil,
             kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .biometryCurrentSet, nil) else {
@@ -46,7 +46,7 @@ enum DeviceUnlock {
     static func password() async throws -> String {
         try await Task.detached(priority: .userInitiated) {
             let context = LAContext()
-            context.localizedReason = "解锁这台设备上的岁笺资料库"
+            context.localizedReason = "解锁这台设备上的笔记库"
             var query = item
             query[kSecReturnData as String] = true
             query[kSecUseAuthenticationContext as String] = context

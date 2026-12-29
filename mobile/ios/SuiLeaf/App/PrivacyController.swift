@@ -177,7 +177,6 @@ private struct PrivacyCurtain: View {
                 VStack(spacing: 18) {
                     MistyPeaks().frame(height: 98)
                     Image(systemName: "lock.fill").font(.title3).foregroundStyle(Color.pine)
-                    Text("岁笺").font(.title.bold())
                     if failure {
                         Text("当前页面还有未保存内容，或资料库暂时无法关闭。请保持应用运行，输入主密码继续。")
                             .font(.callout).foregroundStyle(.secondary)

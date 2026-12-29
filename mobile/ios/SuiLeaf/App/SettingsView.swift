@@ -70,7 +70,7 @@ struct SettingsView: View {
                 LabeledContent {
                     Text((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "—")
                 } label: {
-                    Label("岁笺版本", systemImage: "leaf")
+                    Label("版本", systemImage: "info.circle")
                 }
             } footer: {
                 Text("本机资料库不随设备系统备份迁移。请定期导出加密备份，并将恢复码与备份分开保管。")
@@ -78,6 +78,7 @@ struct SettingsView: View {
             .listRowBackground(Color.surface)
         }
         .navigationTitle("设置")
+        .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden).background(Color.paper)
         .alert("启用快捷解锁", isPresented: $asking) {
             SecureField("主密码", text: $password)

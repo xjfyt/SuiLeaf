@@ -86,7 +86,6 @@ struct S3ConnectionView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var phase
     @EnvironmentObject private var model: SuiModel
-    @Environment(\.dynamicTypeSize) private var size
     @FocusState private var focus: String?
     @State private var profile: S3Profile
     @State private var password = ""
@@ -120,7 +119,7 @@ struct S3ConnectionView: View {
                     .textCase(nil)
             } footer: {
                 Text(bootstrap ? "请填写原设备的服务、存储桶与目录前缀。" :
-                        "为岁笺使用独立目录和仅能访问此目录的凭据。避免与其他应用共用同步路径。")
+                        "请为笔记库使用独立目录和仅能访问此目录的凭据。避免与其他应用共用同步路径。")
             }
             .listRowBackground(Color.surface)
 
@@ -193,7 +192,7 @@ struct S3ConnectionView: View {
             let title = isProbe ? "验证条件写入？" : (bootstrap ? "接入已有库？" : "保存此 S3 连接？")
             let detail = isProbe
                 ? "将向此地址发送签名请求，在专用目录读写验证对象以核对并发保护。"
-                : (bootstrap ? "将从此目录获取加密密钥封装并开始同步。" : "请确认这是你信任的服务，并且此目录专用于岁笺。")
+                : (bootstrap ? "将从此目录获取加密密钥封装并开始同步。" : "请确认这是你信任的服务，并且此目录仅供当前笔记库使用。")
             return Alert(
                 title: Text(title),
                 message: Text("\(detail)\n\(profile.endpoint)\n\(profile.bucket)/\(profile.prefix)"),
@@ -204,9 +203,8 @@ struct S3ConnectionView: View {
     }
 
     private var connectionActions: some View {
-        let layout = size >= .xxLarge ? AnyLayout(VStackLayout(spacing: 12)) : AnyLayout(HStackLayout(spacing: 12))
-        return LeafGlassGroup {
-            layout {
+        LeafGlassGroup {
+            VStack(spacing: 12) {
                 if !bootstrap {
                     Button { prepare(.probe) } label: {
                         Label("验证连接", systemImage: "checkmark.shield")

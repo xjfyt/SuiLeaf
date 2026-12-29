@@ -7,7 +7,7 @@ enum BackupFiles {
         var errorDescription: String? {
             switch self {
             case .selection: return "无法访问所选位置。请在「文件」中重新选择。"
-            case .changed: return "所选项目已移动或目标已存在。请重新选择，岁笺会保留原件。"
+            case .changed: return "所选项目已移动或目标已存在。原件会保留，请重新选择。"
             case .download: return "请先在「文件」中将备份完整下载到本机，再重新选择。"
             case .preview: return "无法核对预检结果。请重新选择来源目录。"
             case .provider: return "文件服务暂时不可用。请确认文件已下载、目标可写且空间充足。"

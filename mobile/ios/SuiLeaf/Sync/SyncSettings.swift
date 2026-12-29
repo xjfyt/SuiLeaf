@@ -97,7 +97,7 @@ struct SyncSettings: View {
         } header: {
             Text("S3 存储").textCase(nil)
         } footer: {
-            Text("在前台解锁、恢复联网或保存后，岁笺会检查更新。关闭后仍可手动同步。")
+            Text("在前台解锁、恢复联网或保存后自动检查更新。关闭后仍可手动同步。")
         }
         .listRowBackground(Color.surface)
     }

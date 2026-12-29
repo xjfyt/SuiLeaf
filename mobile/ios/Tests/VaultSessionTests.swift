@@ -200,6 +200,66 @@ final class VaultSessionTests: XCTestCase {
         } catch {}
         let content = try await model.object(["op":"get", "id":id, "password":entryPassword])
         XCTAssertEqual(content.string("body"), "纸飞机 🪁")
+        try await checkDocumentTree(model)
         await model.lock()
+    }
+
+    @MainActor
+    private func checkDocumentTree(_ model: SuiModel) async throws {
+        let diary = NoteDraft(["date":"2030-05-28"])
+        diary.attach(model)
+        diary.fields.body = "春雨"
+        try await diary.flush()
+        XCTAssertEqual(diary.fields.path, "日记")
+        let month = try await model.object(["op":"get", "id":diary.parentID])
+        XCTAssertEqual(month.string("title"), "5月")
+        let year = try await model.object(["op":"get", "id":month.string("parentId")])
+        XCTAssertEqual(year.string("title"), "2030年")
+        diary.fields.title = "晴朗"
+        try await diary.flush()
+        XCTAssertEqual(diary.parentID, month.string("id"))
+        await model.refresh()
+        model.createChild(of: diary.record)
+        let page = try XCTUnwrap(model.presented)
+        XCTAssertEqual(page.parentRevision, diary.rev)
+        let child = NoteDraft(page.note, parentRevision: page.parentRevision)
+        child.attach(model)
+        child.fields.title = "早市"
+        child.fields.body = "麦面包"
+        try await child.flush()
+        XCTAssertEqual(child.fields.path, "日记")
+        await model.refresh()
+        let old = LibraryNote(child.record)
+        try await model.setDocumentIcon("🥖", on: old)
+        let saved = try await model.object(["op":"get", "id":child.id])
+        XCTAssertEqual(saved.string("parentId"), diary.id)
+        XCTAssertEqual(saved.string("icon"), "🥖")
+        XCTAssertEqual(saved.string("body"), "麦面包")
+        do {
+            try await model.setDocumentIcon("☀️", on: old)
+            XCTFail("旧修订不能覆盖新图标")
+        } catch {}
+        model.createChild(of: old.object)
+        XCTAssertEqual(model.presented?.id, page.id)
+        XCTAssertNotNil(model.message)
+        let tree = NotebookTree(model.notes.map(LibraryNote.init))
+        let chain = tree.rows(currentID: child.id, expansion: [:])
+        XCTAssertEqual(chain.map(\.depth), [0, 1, 2, 3])
+        XCTAssertEqual(chain.last?.note.icon, "🥖")
+        let imported = try await model.object([
+            "op":"save", "kind":"note", "data":["siyuanId":"local-fixture", "icon":"1f33f", "title":"散记"]
+        ])
+        await model.refresh()
+        model.openNote(imported)
+        let projected = try XCTUnwrap(model.presented?.note)
+        XCTAssertEqual(projected.string("icon"), "🌿")
+        let editing = NoteDraft(projected)
+        editing.attach(model)
+        model.flush = { try await editing.flush() }
+        editing.fields.body = "锁定前的输入"
+        await model.lock()
+        XCTAssertFalse(model.unlocked)
+        XCTAssertFalse(editing.dirty)
+        XCTAssertEqual(editing.record.string("icon"), "1f33f")
     }
 }

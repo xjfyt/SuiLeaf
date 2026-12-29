@@ -17,7 +17,8 @@ private struct ScreenFixture: SuiTransport {
         note = [
             "kind":"note", "id":"first", "rev":"a", "date":day, "title":"沿着河岸走了五公里",
             "body":"风比昨天温和，路过书店，买了一本旧诗集。\n\n## 明日计划\n- [ ] 读完第一章",
-            "updatedAt":day, "tags":["散步","阅读"], "favorite":true
+            "updatedAt":day, "tags":["散步","阅读"], "favorite":true,
+            "path":"日记", "parentId":"month", "icon":"🌿"
         ]
     }
 
@@ -29,9 +30,15 @@ private struct ScreenFixture: SuiTransport {
         case "status":
             return ["unlocked":true, "exists":true, "vaultId":"fixture"] as Object
         case "notebooks":
-            return [["id":"bound", "path":"旅行", "rev":"c"]]
+            return [["id":"bound", "path":"旅行", "rev":"c"], ["id":"diary", "path":"日记", "rev":"v"]]
         case "overview":
+            let parts = note.string("date").split(separator: "-")
             return [note, [
+                "kind":"note", "id":"year", "rev":"a1", "title":"\(parts[0])年", "path":"日记", "icon":"📔"
+            ], [
+                "kind":"note", "id":"month", "rev":"a2", "parentId":"year",
+                "title":"\(Int(parts[1]) ?? 1)月", "path":"日记", "icon":"🗓️"
+            ], [
                 "kind":"note", "id":"second", "rev":"b", "title":"本月阅读清单",
                 "body":"散文和传记各一本。", "path":"阅读", "tags":["清单"]
             ]]
@@ -71,7 +78,8 @@ final class ScreenTests: XCTestCase {
         let fixture = ScreenFixture()
         let model = SuiModel(bridge: fixture)
         await model.didUnlock()
-        XCTAssertEqual(model.notes.count, 2)
+        XCTAssertEqual(model.notes.count, 4)
+        model.currentNoteID = fixture.note.string("id")
         let empty = SuiModel(bridge: fixture)
         var linked = fixture.note
         linked["body"] = fixture.note.string("body") + "\n\n![[table:books]]"
@@ -83,6 +91,8 @@ final class ScreenTests: XCTestCase {
             ("EditorDark", AnyView(NoteEditor(note: fixture.note))),
             ("Notebook", AnyView(NotebookView())),
             ("NotebookDark", AnyView(NotebookView())),
+            ("Icons", AnyView(NoteIconPicker(current: "🌿") { _ in })),
+            ("IconsDark", AnyView(NoteIconPicker(current: "🌿") { _ in })),
             ("TableLink", AnyView(NoteEditor(note: linked))),
             ("Ledger", AnyView(NavigationStack { TableDetailView(tableID: "ledger") })),
             ("Calendar", AnyView(NavigationStack { DiaryCalendarView() })),

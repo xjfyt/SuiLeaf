@@ -376,7 +376,7 @@ struct BackupRestoreView: View {
                 VStack(spacing: 20) {
                     TransferIntro(
                         symbol: "arrow.down.doc.fill",
-                        title: source == nil ? "选择岁笺备份" : "已选择备份",
+                        title: source == nil ? "选择加密备份" : "已选择备份",
                         detail: source?.lastPathComponent ?? "从「文件」中选取已下载到本机的 .suileaf 文件。"
                     )
                     .privacySensitive()
