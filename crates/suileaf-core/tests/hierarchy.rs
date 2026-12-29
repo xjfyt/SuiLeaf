@@ -309,3 +309,28 @@ fn diary_flag_cannot_move_an_existing_record_or_override_a_user_chosen_path() ->
         Ok(())
     })
 }
+
+#[test]
+fn both_navigation_snapshots_agree_without_persisting_tree_order() -> Result<()> {
+    with_vault(|app| {
+        let late = app.call(diary("2032-10-14"))?;
+        let early = app.call(diary("2032-02-09"))?;
+        let first = app.call(diary("2032-02-01"))?;
+        let sidebar = app.call(json!({"op":"sidebar"}))?;
+        let notes = &sidebar["notes"];
+        let overview = app.call(json!({"op":"overview"}))?;
+        let rank = |v: &Value| v["treeOrder"].as_u64().context("missing rank");
+        for n in records(notes)? {
+            ensure!(rank(n)? == rank(by_id(&overview, &n["id"])?)?);
+        }
+        ensure!(rank(by_id(notes, &early["parentId"])?)? < rank(by_id(notes, &late["parentId"])?)?);
+        ensure!(rank(by_id(notes, &first["id"])?)? < rank(by_id(notes, &early["id"])?)?);
+        let stored = app.call(json!({"op":"get","id":first["id"]}))?;
+        ensure!(stored == first);
+        let mut change = stored.clone();
+        change["treeOrder"] = json!(999);
+        let saved = revise(app, &first, change)?;
+        ensure!(saved.get("treeOrder").is_none());
+        Ok(())
+    })
+}

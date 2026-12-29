@@ -14,6 +14,7 @@ mod source;
 mod tests;
 
 use anyhow::{Result, ensure};
+pub use dates::calendar_title;
 pub use icons::siyuan_emoji;
 use serde::Serialize;
 use serde_json::{Value, json};

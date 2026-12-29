@@ -1,5 +1,8 @@
 //! Read a single snapshot of the user's notebook tree. Never send the full
 //! document, table rows, ownership graph or certificates to the sidebar.
+mod layout;
+mod order;
+
 use super::records::readable;
 use super::text;
 use anyhow::{Context, Result, bail, ensure};
@@ -106,12 +109,15 @@ fn notebooks(vault: &Vault) -> Result<Value> {
 
 pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
     match op {
-        "overview" => {
-            let mut notes = vault.overview()?;
-            project_note_tree(&mut notes);
-            notes.iter_mut().for_each(display_icon);
-            Ok(Value::Array(notes))
-        }
+        "overview" | "sidebar" => vault.read_snapshot(|vault| {
+            let snapshot = layout::Snapshot::load(vault, op == "overview")?;
+            if op == "overview" && req["includeBooks"] != true {
+                Ok(Value::Array(snapshot.notes))
+            } else {
+                Ok(snapshot.response(op == "sidebar"))
+            }
+        }),
+        "moveTree" => layout::relocate(vault, req),
         "ancestors" => {
             let mut chain = vault
                 .ancestors(text(req, "id")?, req["path"].as_str())
@@ -144,29 +150,6 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
         "renameNotebook" => vault
             .rename_notebook(text(req, "path")?, text(req, "newPath")?, text(req, "rev")?)
             .context("无法重命名笔记本，请刷新并检查名称、版本及同名目录"),
-        "sidebar" => vault.read_snapshot(|vault| {
-            let mut notes = vec![];
-            vault.visit_kind("note", |note| {
-                if note["deleted"] != true {
-                    notes.push(brief(note))
-                }
-            })?;
-            project_note_tree(&mut notes);
-            notes.iter_mut().for_each(navigation_fields);
-            notes.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
-            // 收支是笔记中的组件。即便用户改过内建表的视图，也不要把它列为独立文档。
-            let mut tables = Vec::new();
-            vault.visit_kind("table", |table| {
-                if table["id"] != "ledger" && readable(&table) {
-                    tables.push(brief(table));
-                }
-            })?;
-            let mut result = json!({});
-            result["notes"] = Value::Array(notes);
-            result["tables"] = Value::Array(tables);
-            result["notebooks"] = notebooks(vault)?;
-            Ok(result)
-        }),
         _ => anyhow::bail!("未知的笔记本操作"),
     }
 }

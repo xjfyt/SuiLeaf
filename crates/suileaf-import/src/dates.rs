@@ -17,8 +17,8 @@ fn year(s: &str) -> Option<i32> {
     number(s.trim().trim_end_matches('年'), 4, 4).map(|v| v as i32)
 }
 
-fn folder_date(parent: &[String]) -> (Option<i32>, Option<u32>) {
-    let mut dirs = parent.iter().rev();
+fn folder_date(parent: &[impl AsRef<str>]) -> (Option<i32>, Option<u32>) {
+    let mut dirs = parent.iter().rev().map(AsRef::as_ref);
     let Some(name) = dirs.next() else {
         return (None, None);
     };
@@ -32,7 +32,7 @@ fn folder_date(parent: &[String]) -> (Option<i32>, Option<u32>) {
             return (Some(y), Some(m));
         }
     } else if let Some(m) = number(last, 1, 2) {
-        let y = dirs.next().and_then(|dir| year(dir));
+        let y = dirs.next().and_then(year);
         if y.is_some() || name.ends_with('月') {
             return (y, Some(m));
         }
@@ -94,7 +94,12 @@ impl Hints {
     }
 }
 
-fn infer(title: &str, attrs: &Value, parent: &[String]) -> Result<Option<NaiveDate>, ()> {
+/// 只按标题和可见的父级标题推断展示顺序。日期有冲突或不完整时不猜测。
+pub fn calendar_title(title: &str, parents: &[&str]) -> Option<NaiveDate> {
+    infer(title, &Value::Null, parents).ok().flatten()
+}
+
+fn infer(title: &str, attrs: &Value, parent: &[impl AsRef<str>]) -> Result<Option<NaiveDate>, ()> {
     let (year, month) = folder_date(parent);
     let mut hints = Hints {
         year,

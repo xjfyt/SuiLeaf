@@ -55,7 +55,7 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | ancestors | id、path? | id 为直接父文档，返回根至该父项的导航摘要数组。可选 path 限制所属笔记本，无法访问的上级不进入结果 |
 | list | kind?、deletedOnly? | 当前记录数组。独立锁、冲突、删除和附件仅显示受限元数据 |
 | metadata | id | 读取最新修订和保护状态，不返回正文 |
-| overview | 无 | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
+| overview | includeBooks? | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
 | get、getRevision | id、password?，指定版本另传 rev、passwords? | 单个对象。独立锁必须验证单篇密码 |
 | save | kind、data、id?、rev?、password?、parentRev?、diaryTree?、vaultId?、templateId?、templateRev? | note、row、table 或 asset。传入 vaultId 时必须符合当前库。新记录可省略 id，缺少 rev 时不会覆盖已有对象。模板首次保存另见下文 |
 | dailyTemplate | vaultId、date? | 返回本机模板的 id、rev、title、body。仅在提供日期且当天尚无可读日记时填充正文 |
@@ -67,6 +67,10 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | quickFind | vaultId、query、scope? | 快速搜索可读笔记。query 最多 1024 个 UTF-8 字节，空串返回该范围中最近修改的 80 篇。输入关键词后按标题、位置或标签、正文排序，同级内最近修改优先。scope 为 all、notes（无日期）、journal（有日期）或 favorite，默认 all。返回 id、rev、kind、title、date、path、updatedAt、icon、favorite 和可选内容的短摘 snippet，不返回正文或历史。选择前须重新核对当前库与修订 |
 | search | query、date?、path?、tag? | 可读笔记数组，支持子目录、标签和日期联合筛选 |
 | today | date | entries 同日多篇，anniversaries 往年同月同日。查询不建空文档 |
+| moveTree | vaultId、treeToken、source、target?、position | 校验目录快照后调整同级顺序或移动分支，返回 updated、skippedLocked、skippedConflicts |
+| trashPlan | vaultId、kind、id、rev、path | 预览可见范围，返回 token、ids、notes、notebooks、tables 及全库 skippedLocked、skippedConflicts |
+| trashTree | 同 trashPlan，另传 token | 在写事务中重建并核对预览。全部移入回收站后返回预览字段及本次 undo 数组 |
+| undoTrash | vaultId、items | items 须为原顺序、完整的 undo 数组。核对删除版本与目标位置后整批恢复，成功返回空对象 |
 | delete、history | id、password?，删除另传 rev | 软删除返回空对象。历史返回版本数组 |
 | restore | id、rev、targetRev?、password? | 不指定目标可恢复回收站，指定目标产生新的当前版本 |
 | protect | id、rev、oldPassword?、newPassword? | 保护笔记与关联内容。去除保护须验证原密码并省略新密码 |
@@ -85,6 +89,10 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 首次在上级文档下保存或改挂时，传入上级 `id` 到 `data.parentId`，其修订号放在请求顶层 `parentRev`。省略 `data.path` 时继承所属笔记本。已有文档还必须携带自己的 `id` 和 `rev`。普通编辑保持原父项，无需再传 `parentRev`。省略 `parentId` 或 `icon` 会保留旧值，传入空串或 null 可主动移除。单独更改子文档所属笔记本时，须显式解除父项或选择新笔记本内的有效目标。
 
 `setNotebookIcon` 核对路径、当前修订和可见范围。更换图标时不接受文件名、网址或思源编码文本。隐式目录首次设置图标会原子创建显式笔记本，返回 `id`、`kind`、`path`、`icon` 和 `rev`。恢复默认图标后省略 `icon`，不会删除已有笔记本。隐式目录的 `rev` 和 `icon` 都传 null 时不写入，仅返回 `kind`、`path` 和空的 `rev`。同步前请先[更新其他设备](../04-modules/01-storage.md)。
+
+`sidebar` 的 treeToken 绑定当前库、可见修订和设备内排序。可读笔记的 treeOrder 只用于同级升序，bookOrder 给出显式和隐式笔记本的路径顺序。旧版 `overview` 仍返回数组，传入 `includeBooks: true` 时改为对象，包含 notes、notebooks、bookOrder 和 treeToken。页面列表继续使用各自的时间和搜索顺序。
+
+移动时 source 和 target 均传 kind、id、rev、path。kind 取 note 或 notebook。隐式目录作为目标时 id 与 rev 传空串。position 取 before、after 或 inside，前两者要求同类条目，放到根时用 inside 和仅含 kind 为 root 的目标。reset 不需要 target，清除来源同级的手动顺序。仅移动显式本或可读笔记。回收接口允许隐式目录作为来源，路径和范围仍须完整复核。
 
 `sidebar` 和 `overview` 只展示能够确认的父子关系。不可访问的父项不会让可见子文档消失。旧思源导入可能在 `path` 里包含祖先标题，目录会把它转换为所属笔记本。可核实原路径时，`storedPath` 保留旧存储值。`sourcePath` 是原始导入层级。不要用导航快照覆盖原记录。编辑前始终通过 `get` 读取完整对象，核对修订后仅修改所需内容。
 

@@ -89,10 +89,14 @@ impl Service {
             );
         }
         match op {
+            "trashPlan" | "trashTree" | "undoTrash" => {
+                ensure!(!self.worker.busy(), "请等待同步结束，再操作回收站");
+                records::trash(vault, op, req)
+            }
             "sidebar" | "overview" | "ancestors" | "notebooks" | "createNotebook"
-            | "renameNotebook" | "setNotebookIcon" => {
-                if op == "renameNotebook" {
-                    ensure!(!self.worker.busy(), "请等待同步结束，再重命名笔记本");
+            | "renameNotebook" | "setNotebookIcon" | "moveTree" => {
+                if matches!(op, "renameNotebook" | "moveTree") {
+                    ensure!(!self.worker.busy(), "请等待同步结束，再整理目录");
                 }
                 sidebar::run(vault, op, req)
             }

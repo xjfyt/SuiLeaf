@@ -270,6 +270,7 @@ fn save(vault: &mut Vault, req: &Value) -> Result<Value> {
             check_note(&data)?;
             if let Some(note) = data.as_object_mut() {
                 note.remove("storedPath");
+                note.remove("treeOrder");
             }
             if data["body"].is_null() {
                 data["body"] = json!("");
@@ -342,6 +343,33 @@ fn with_credentials(
     let result = action(&passwords);
     passwords.values_mut().for_each(Zeroize::zeroize);
     result
+}
+
+/// 树操作必须来自当前库。隐式笔记本没有记录身份，根笔记没有路径，均须显式传空串。
+pub(super) fn trash(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
+    ensure!(
+        text(req, "vaultId")? == vault.vault_id(),
+        "笔记库已切换，请重新选择"
+    );
+    if op == "undoTrash" {
+        vault
+            .undo_trash(&req["items"])
+            .context("无法整批撤销，请到回收站核对版本和同名笔记本")?;
+        return Ok(json!({}));
+    }
+    let kind = text(req, "kind")?;
+    let id = req["id"].as_str().context("缺少条目标识")?;
+    let rev = req["rev"].as_str().context("缺少条目版本")?;
+    let path = req["path"].as_str().context("缺少笔记本路径")?;
+    match op {
+        "trashPlan" => vault
+            .trash_plan(kind, id, rev, path)
+            .context("无法核对回收范围，请刷新目录后重新选择"),
+        "trashTree" => vault
+            .trash_tree(kind, id, rev, path, text(req, "token")?)
+            .context("未能移入回收站，请核对目录、版本和可用空间后重试"),
+        _ => bail!("无法识别的回收站操作"),
+    }
 }
 
 pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
