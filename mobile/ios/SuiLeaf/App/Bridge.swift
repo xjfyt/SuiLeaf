@@ -46,12 +46,22 @@ final class LocalBridge: SuiTransport, Sendable {
                     let fm = FileManager.default
                     let support = try self.root ?? fm.url(for: .applicationSupportDirectory,
                         in: .userDomainMask, appropriateFor: nil, create: true)
+                    // Keep this parent excluded before Rust creates either "vault" or
+                    // its sibling ".vault.local-access", including atomic replacements.
                     var store = support.appendingPathComponent("SuiLeaf", isDirectory: true)
                     try fm.createDirectory(at: store, withIntermediateDirectories: true,
                                            attributes: [.protectionKey: FileProtectionType.complete])
+                    let directory = try store.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+                    guard directory.isDirectory == true, directory.isSymbolicLink != true else {
+                        throw HostError("本机笔记目录不可用。")
+                    }
+                    try fm.setAttributes([.protectionKey:FileProtectionType.complete], ofItemAtPath:store.path)
                     var attributes = URLResourceValues()
                     attributes.isExcludedFromBackup = true
                     try store.setResourceValues(attributes)
+                    guard try store.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true else {
+                        throw HostError("无法将本机笔记目录排除在系统备份之外。")
+                    }
                     let path = store.appendingPathComponent("vault", isDirectory: true).path
                     _ = try Self.take(path.withCString { suileaf_open($0) })
                 })

@@ -72,6 +72,7 @@ final class PrivacyController: NSObject, ObservableObject {
         active = phase == .active
         if active {
             interaction()
+            Task { await model.resumeIfNeeded() }
         }
         if phase == .background { secure() }
         update()
@@ -91,6 +92,7 @@ final class PrivacyController: NSObject, ObservableObject {
         }
         Task { @MainActor in
             await model.lock(privateOnFailure: true)
+            if active { await model.resumeIfNeeded() }
             if token != .invalid { app.endBackgroundTask(token) }
             requestingLock = false
             update()
@@ -134,7 +136,8 @@ final class PrivacyController: NSObject, ObservableObject {
     private func armTimer() {
         idleTimer?.invalidate()
         idleTimer = nil
-        guard active, model?.unlocked == true, curtain == nil else { return }
+        guard active, model?.unlocked == true, model?.autoOpen == false,
+              model?.hasPassword == true, curtain == nil else { return }
         let remaining = TimeInterval(60 * idleMinutes) - Date().timeIntervalSince(unlockTime)
         let timer = Timer(timeInterval: max(0.1, remaining), target: self,
                           selector: #selector(expired), userInfo: nil, repeats: false)
@@ -144,6 +147,7 @@ final class PrivacyController: NSObject, ObservableObject {
     }
 
     @objc private func expired() {
+        guard model?.autoOpen == false, model?.hasPassword == true else { return }
         if Date().timeIntervalSince(unlockTime) >= TimeInterval(60 * idleMinutes) { secure() }
         else { armTimer() }
     }
@@ -178,9 +182,11 @@ private struct PrivacyCurtain: View {
                     MistyPeaks().frame(height: 98)
                     Image(systemName: "lock.fill").font(.title3).foregroundStyle(Color.pine)
                     if failure {
-                        Text("当前页面还有未保存内容，或资料库暂时无法关闭。请保持应用运行，输入主密码继续。")
+                        let local = model.autoOpen && !model.hasPassword
+                        Text(local ? "当前页面还有未保存内容，请继续处理后再关闭。" :
+                            "当前页面还有未保存内容，或资料库暂时无法关闭。请保持应用运行，输入主密码继续。")
                             .font(.callout).foregroundStyle(.secondary)
-                        SecureField("主密码", text: $key).credentialField()
+                        if !local { SecureField("主密码", text: $key).credentialField() }
                         if let error { Text(error).font(.footnote).foregroundStyle(.red) }
                         Button("继续") {
                             busy = true
@@ -189,7 +195,7 @@ private struct PrivacyCurtain: View {
                                 do { try await model.returnToUnsavedDraft(password: key) }
                                 catch { self.error = "验证失败，请重试。" }
                             }
-                        }.disabled(key.isEmpty || busy).leafGlassAction(prominent: true).controlSize(.large)
+                        }.disabled((!local && key.isEmpty) || busy).leafGlassAction(prominent: true).controlSize(.large)
                     }
                 }.frame(maxWidth: 390).padding(24)
             }

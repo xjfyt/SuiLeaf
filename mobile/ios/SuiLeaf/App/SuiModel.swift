@@ -10,6 +10,7 @@ struct OpenPage: Identifiable {
 @MainActor
 final class SuiModel: ObservableObject {
     @Published private(set) var ready = false
+    @Published private(set) var startFailed = false
     @Published private(set) var unlocked = false
     @Published private(set) var status: Object = [:]
     @Published private(set) var appearance = LeafAppearance()
@@ -24,6 +25,8 @@ final class SuiModel: ObservableObject {
     @Published private(set) var mutationSignal = 0
     @Published private(set) var locking = false
     @Published private(set) var sealedFailure = false
+    @Published private(set) var restoringLocal = false
+    @Published private(set) var changingAccess = false
     @Published private(set) var presented: OpenPage?
     var currentNoteID = ""
     @Published private(set) var switching = false
@@ -36,6 +39,8 @@ final class SuiModel: ObservableObject {
     private var refreshID = 0
     private var booting = false
     private var lockRequested = false
+    private var resumeLocal = false
+    private var accessWaiters: [CheckedContinuation<Void, Never>] = []
     private var unsavedForms = Set<UUID>()
 
     func markDraft(_ id: UUID, dirty: Bool) {
@@ -45,18 +50,160 @@ final class SuiModel: ObservableObject {
 
     init(bridge: SuiTransport = LocalBridge()) { self.bridge = bridge }
 
+    var autoOpen: Bool { status.flag("autoOpen") }
+    var hasPassword: Bool {
+        // A legacy vault without explicit access flags always keeps its password gate.
+        status["hasPassword"] as? Bool ?? (status["exists"] as? Bool != false)
+    }
+    var canRestore: Bool {
+        unlocked && autoOpen && !hasPassword && status.flag("canRestore")
+    }
+
+    private func finishAccess() {
+        changingAccess = false
+        let waiting = accessWaiters
+        accessWaiters.removeAll()
+        for waiter in waiting { waiter.resume() }
+    }
+
     func start() async {
         guard !booting, !ready else { return }
         booting = true
+        startFailed = false
         defer { booting = false }
         do {
             try await bridge.start()
             status = try await object(["op": "status"])
             appearance = LeafAppearance(try await object(["op":"appearance"]))
+            if status.flag("unlocked") {
+                await didUnlock()
+            } else if status["exists"] as? Bool == false || autoOpen {
+                try await openLocal()
+            }
             ready = true
         } catch {
+            startFailed = true
             report(error)
         }
+    }
+
+    /// This is only entered at startup, on an explicit Continue action, or to
+    /// resume a local session that the system closed on a background transition.
+    func openLocal() async throws {
+        guard !unlocked, !locking, !sealedFailure, !changingAccess,
+              autoOpen || status["exists"] as? Bool == false else { throw CancellationError() }
+        changingAccess = true
+        defer { finishAccess() }
+        let result: Object
+        do {
+            result = try await object(["op":"openLocal"])
+        } catch {
+            guard !(error is CancellationError), status.flag("exists"), hasPassword else { throw error }
+            // A missing device key cannot permanently block the password fallback.
+            status["autoOpen"] = false
+            report(HostError("本机直接打开不可用，请输入主密码。"))
+            return
+        }
+        let snapshot = result["status"] as? Object ?? result
+        guard snapshot["unlocked"] is Bool else { throw HostError("本机笔记库未能打开。") }
+        status = snapshot
+        restoringLocal = false
+        resumeLocal = false
+        if snapshot.flag("unlocked") {
+            await didUnlock()
+        } else if !snapshot.flag("exists") {
+            throw HostError("本机笔记库未能打开。")
+        }
+    }
+
+    func resumeIfNeeded() async {
+        guard UIApplication.shared.applicationState == .active, !restoringLocal else { return }
+        if !ready { await start(); return }
+        guard resumeLocal, !unlocked, autoOpen, !changingAccess, !locking else { return }
+        resumeLocal = false
+        do { try await openLocal() } catch { report(error) }
+    }
+
+    func setPassword(newPassword: String, password: String = "") async throws {
+        let first = !hasPassword
+        guard newPassword.count >= 8, first || !password.isEmpty else {
+            throw HostError("请检查当前密码，新密码至少需要 8 个字符。")
+        }
+        var request: Object = ["op":"setPassword", "newPassword":newPassword]
+        if !first { request["password"] = password }
+        try await changeAccess(request, expectsCode: first)
+    }
+
+    func setAutoOpen(_ enabled: Bool, password: String) async throws {
+        guard hasPassword, !password.isEmpty else { throw HostError("请先设置并验证主密码。") }
+        try await changeAccess(["op":enabled ? "allowLocal" : "requirePassword", "password":password])
+    }
+
+    private func changeAccess(_ request: Object, expectsCode: Bool = false) async throws {
+        guard unlocked, !locking, !sealedFailure, !changingAccess, !switching else { throw CancellationError() }
+        let epoch = sessionEpoch
+        let id = status.string("vaultId")
+        guard !id.isEmpty else { throw HostError("未能核对本机笔记库。") }
+        changingAccess = true
+        refreshID &+= 1
+        defer { finishAccess() }
+        var scoped = request
+        scoped["vaultId"] = id
+        let result = try await object(scoped)
+        var snapshot = result["status"] as? Object ?? result
+        snapshot.removeValue(forKey: "recoveryCode")
+        guard unlocked, !locking, !sealedFailure, epoch == sessionEpoch, snapshot.flag("unlocked"),
+              snapshot.string("vaultId") == id, status.string("vaultId") == id else { throw CancellationError() }
+        status = snapshot
+        if expectsCode {
+            let code = result.string("recoveryCode")
+            guard !code.isEmpty else { throw HostError("已启用主密码，但未收到恢复码，请妥善保管主密码。") }
+            recoveryCode = code
+        }
+    }
+
+    func prepareRestore() async throws {
+        guard canRestore, !switching, !changingAccess, !locking, !sealedFailure, unsavedForms.isEmpty else {
+            throw HostError("只能从尚无内容的本机笔记库接入，现有内容将保留。")
+        }
+        let epoch = sessionEpoch
+        changingAccess = true
+        defer { finishAccess() }
+        try await flush?()
+        guard epoch == sessionEpoch, canRestore, !locking, !sealedFailure, unsavedForms.isEmpty else {
+            throw CancellationError()
+        }
+        let result: Object
+        do {
+            result = try await object(["op":"prepareRestore", "vaultId":status.string("vaultId")])
+        } catch {
+            // Parking an empty vault closes the underlying handle before moving
+            // files. A failed move must not leave an editor with a stale handle.
+            let current = try? await object(["op":"status"])
+            guard epoch == sessionEpoch else { throw CancellationError() }
+            if let current, current.flag("unlocked"), current.string("vaultId") == status.string("vaultId") {
+                status = current
+            } else {
+                permit.revoke()
+                permit = SessionPermit()
+                if let current, current["unlocked"] as? Bool == false, current["exists"] is Bool {
+                    closeSession(current)
+                } else {
+                    closeSession([:])
+                    ready = false
+                    startFailed = true
+                }
+                report(error)
+            }
+            throw error
+        }
+        let snapshot = result["status"] as? Object ?? result
+        guard epoch == sessionEpoch, snapshot["exists"] as? Bool == false, !snapshot.flag("unlocked") else {
+            throw HostError("未能核对本机空库，请保留原件并重试。")
+        }
+        permit.revoke()
+        permit = SessionPermit()
+        closeSession(snapshot, restoring: true)
     }
 
     func call(_ request: Object) async throws -> Any {
@@ -80,10 +227,11 @@ final class SuiModel: ObservableObject {
     private func dispatch(_ request: Object, flushingImport: Bool) async throws -> Any {
         let ticket = permit
         let op = request.string("op")
-        guard !sealedFailure || op == "verifyPassword" else { throw CancellationError() }
+        guard !sealedFailure || op == "verifyPassword" || (op == "verifyLocal" && autoOpen && !hasPassword)
+        else { throw CancellationError() }
         guard !locking || op == "save" || (flushingImport && op == "get" && request.string("id") == currentNoteID)
         else { throw CancellationError() }
-        if ["unlock", "create", "recover", "bootstrap", "restoreBackup"].contains(op) {
+        if ["unlock", "create", "recover", "bootstrap", "restoreBackup", "openLocal"].contains(op) {
             guard !unlocked, UIApplication.shared.applicationState != .background else {
                 throw CancellationError()
             }
@@ -127,10 +275,13 @@ final class SuiModel: ObservableObject {
             guard newStatus.flag("unlocked") else { throw HostError("资料库尚未解锁。") }
             guard !lockRequested else {
                 status = try await object(["op":"lock"])
+                resumeLocal = autoOpen
                 lockRequested = false
                 return
             }
             status = newStatus
+            restoringLocal = false
+            resumeLocal = false
             unlocked = true
             await refresh()
         } catch {
@@ -148,7 +299,7 @@ final class SuiModel: ObservableObject {
     }
 
     func applySyncStatus(_ snapshot: Object) {
-        guard unlocked, !locking, snapshot.flag("unlocked"),
+        guard unlocked, !locking, !changingAccess, snapshot.flag("unlocked"),
               status.string("vaultId") == snapshot.string("vaultId") else { return }
         status = snapshot
     }
@@ -270,8 +421,32 @@ final class SuiModel: ObservableObject {
         message = error.localizedDescription
     }
 
+    private func closeSession(_ snapshot: Object, restoring: Bool = false) {
+        presented = nil
+        currentNoteID = ""
+        showLibrary = false
+        flush = nil
+        notes.removeAll()
+        notebooks.removeAll()
+        tables.removeAll()
+        trash.removeAll()
+        lockedRows.removeAll()
+        message = nil
+        recoveryCode = nil
+        status = snapshot
+        restoringLocal = restoring
+        resumeLocal = false
+        sessionEpoch &+= 1
+        unlocked = false
+    }
+
     /// A failed flush keeps the editor alive behind an opaque, password-gated window.
     func lock(privateOnFailure: Bool = false) async {
+        // Do not revoke a pending first-password receipt. The privacy window
+        // stays opaque throughout the wait, including background transitions.
+        while unlocked && changingAccess {
+            await withCheckedContinuation { accessWaiters.append($0) }
+        }
         if !unlocked {
             if privateOnFailure { lockRequested = true }
             return
@@ -281,6 +456,9 @@ final class SuiModel: ObservableObject {
         defer { locking = false }
         do {
             try await flush?()
+            guard !privateOnFailure || recoveryCode == nil else {
+                throw HostError("请先记录离线恢复码。")
+            }
             guard unsavedForms.isEmpty else { throw HostError("请先保存或取消当前表单。") }
             permit.revoke()
             permit = SessionPermit()
@@ -288,20 +466,8 @@ final class SuiModel: ObservableObject {
             guard let closed = closed as? Object, !closed.flag("unlocked") else {
                 throw HostError("锁定尚未完成。")
             }
-            presented = nil
-            currentNoteID = ""
-            showLibrary = false
-            flush = nil
-            notes.removeAll()
-            notebooks.removeAll()
-            tables.removeAll()
-            trash.removeAll()
-            lockedRows.removeAll()
-            message = nil
-            recoveryCode = nil
-            status = closed
-            sessionEpoch &+= 1
-            unlocked = false
+            closeSession(closed)
+            resumeLocal = privateOnFailure && autoOpen
         } catch {
             sealedFailure = privateOnFailure || UIApplication.shared.applicationState != .active
             report(error)
@@ -310,9 +476,16 @@ final class SuiModel: ObservableObject {
 
     func returnToUnsavedDraft(password: String) async throws {
         guard sealedFailure, !locking else { throw CancellationError() }
-        _ = try await object(["op":"verifyPassword", "password": password])
-        guard UIApplication.shared.applicationState != .background else { throw CancellationError() }
+        let epoch = sessionEpoch
+        if autoOpen && !hasPassword {
+            _ = try await object(["op":"verifyLocal", "vaultId":status.string("vaultId")])
+        } else {
+            _ = try await object(["op":"verifyPassword", "password": password])
+        }
+        guard UIApplication.shared.applicationState != .background, epoch == sessionEpoch, sealedFailure
+        else { throw CancellationError() }
         sealedFailure = false
+        message = nil
     }
 }
 
