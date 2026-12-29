@@ -1,7 +1,7 @@
 # 共享命令与数据合同
 
 > **维护提示** — 变更请求、响应、默认值、权限或错误行为时，与原生宿主和隔离回归同步更新。
-> **最后验证** — 2026-12-29（共享服务与三套宿主接口核对）
+> **最后验证** — 2026-12-29（共享服务多级文档、日记与思源导入合成回归）
 > **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
 
 ## 一、调用约定
@@ -35,12 +35,13 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | --- | --- | --- |
 | notebooks、createNotebook | 列举无需参数，创建传 path | 返回显式笔记本数组或新建记录。空本保留，旧文档隐式路径按 note.path 和 table.path 另行分组 |
 | renameNotebook | path、newPath、rev | 核验原路径和版本，事务内移动可读子项。updated 含笔记本本身，skippedLocked、skippedConflicts、skippedDeleted 均为全库跳过计数 |
-| sidebar | 无 | 单一快照返回 notes、tables、notebooks。独立锁与冲突不返回标题或路径。可读笔记标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| sidebar | 无 | 单一快照返回 notes、tables、notebooks。独立锁与冲突不返回标题或路径。可读笔记可带 parentId、icon。标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| ancestors | id、path? | id 为直接父文档，返回根至该父项的导航摘要数组。可选 path 限制所属笔记本，无法访问的上级不进入结果 |
 | list | kind?、deletedOnly? | 当前记录数组。独立锁、冲突、删除和附件仅显示受限元数据 |
 | metadata | id | 读取最新修订和保护状态，不返回正文 |
 | overview | 无 | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
 | get、getRevision | id、password?，指定版本另传 rev、passwords? | 单个对象。独立锁必须验证单篇密码 |
-| save | kind、data、id?、rev?、password? | note、row、table 或 asset。新记录可省略 id，缺少 rev 时不会覆盖已存在的对象 |
+| save | kind、data、id?、rev?、password?、parentRev?、diaryTree? | note、row、table 或 asset。新记录可省略 id，缺少 rev 时不会覆盖已存在的对象 |
 | search | query、date?、path?、tag? | 可读笔记数组，支持子目录、标签和日期联合筛选 |
 | today | date | entries 同日多篇，anniversaries 往年同月同日。查询不建空文档 |
 | delete、history | id、password?，删除另传 rev | 软删除返回空对象。历史返回版本数组 |
@@ -49,6 +50,26 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | conflicts、resolve | 列举无需参数。解决需要 id、rev、chosenRev、password?、passwords? | 冲突对象的 rev 是整组候选的令牌。chosenRev 取自 choices 中的成员 |
 
 当多个候选版本在不同设备采用了不同密码，getRevision 和 resolve 可在 passwords 对象中按修订号分别传入旧密码。其余分支沿用 password。若裁决结果需要保护，password 同时是最终保护密码。凭据只用于本次命令。如果冲突涉及加锁的所属笔记，ownerChoices 返回需要核验的所属修订摘要。先处理关联记录，再处理所属笔记，最终使用相同的保护密码。
+
+### 1、新建或修改子文档
+
+以下请求的父文档标识和修订号仅用于演示。实际调用应在当前库的同一会话中取得。
+
+```json
+{"op":"save","kind":"note","parentRev":"parent-revision","data":{"parentId":"parent-id","title":"花期","body":"今天开花了","icon":"🌻"}}
+```
+
+首次在上级文档下保存或改挂时，传入上级 `id` 到 `data.parentId`，其修订号放在请求顶层 `parentRev`。省略 `data.path` 时继承所属笔记本。已有文档还必须携带自己的 `id` 和 `rev`。普通编辑保持原父项，无需再传 `parentRev`。省略 `parentId` 或 `icon` 会保留旧值，传入空串或 null 可主动移除。单独更改子文档所属笔记本时，须显式解除父项或选择新笔记本内的有效目标。
+
+`sidebar` 和 `overview` 只展示能够确认的父子关系。不可访问的父项不会让可见子文档消失。旧思源导入可能在 `path` 里包含祖先标题，目录会把它转换为所属笔记本。可核实原路径时，`storedPath` 保留旧存储值。`sourcePath` 是原始导入层级。不要用导航快照覆盖原记录。编辑前始终通过 `get` 读取完整对象，核对修订后仅修改所需内容。
+
+### 2、首次保存日记
+
+```json
+{"op":"save","kind":"note","diaryTree":true,"data":{"date":"2032-03-25","title":"25日","body":"第一朵迎春花。"}}
+```
+
+`diaryTree` 仅用于新日记。首写时不要附带 `rev`、父文档或其他笔记本路径。返回值含已有或新建的月文档标识 `parentId` 和笔记本 `path`。后续自动保存必须更新本地草稿及排队快照，带回 `id` 和 `rev` 并去掉 `diaryTree`。需要续写时先调用 `today` 选择同日笔记，不主动搬迁已有记录。年份和月份本身不附日期，保护边界见[多级文档存储](../04-modules/01-storage.md)。
 
 ## 四、表格、文件和同步
 

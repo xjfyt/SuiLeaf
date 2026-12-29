@@ -155,7 +155,7 @@ fn query(vault: &Vault, req: &Value, export: bool) -> Result<Value> {
 }
 
 fn check_note(data: &Value) -> Result<()> {
-    for key in ["title", "body", "path", "icon", "date"] {
+    for key in ["title", "body", "path", "icon", "date", "parentId"] {
         ensure!(
             data[key].is_null() || data[key].is_string(),
             "笔记字段必须是文本"
@@ -241,6 +241,17 @@ fn save(vault: &mut Vault, req: &Value) -> Result<Value> {
         .unwrap_or_else(|| Uuid::new_v4().to_string());
     let rev = req["rev"].as_str().filter(|s| !s.is_empty());
     let pass = req["password"].as_str().filter(|s| !s.is_empty());
+    let diary_tree = req["diaryTree"] == true;
+    ensure!(
+        (req["diaryTree"].is_null() || req["diaryTree"].is_boolean())
+            && (req["parentRev"].is_null() || req["parentRev"].is_string()),
+        "请检查文档位置参数"
+    );
+    let parent_rev = req["parentRev"].as_str().filter(|s| !s.is_empty());
+    ensure!(
+        kind == "note" || (!diary_tree && parent_rev.is_none()),
+        "仅笔记支持多级文档"
+    );
     let mut data = req["data"].clone();
     let fields = data.as_object_mut().context("请提供对象内容")?;
     for key in ["id", "kind", "rev", "conflict", "locked", "deleted"] {
@@ -252,7 +263,34 @@ fn save(vault: &mut Vault, req: &Value) -> Result<Value> {
     }
     data["updatedAt"] = json!(Utc::now().to_rfc3339());
     match kind {
-        "note" => check_note(&data)?,
+        "note" => {
+            check_note(&data)?;
+            if let Some(note) = data.as_object_mut() {
+                note.remove("storedPath");
+            }
+            if data["body"].is_null() {
+                data["body"] = json!("");
+            }
+            if diary_tree {
+                ensure!(
+                    rev.is_none()
+                        && parent_rev.is_none()
+                        && (data["parentId"].is_null() || data["parentId"] == "")
+                        && matches!(data["path"].as_str(), None | Some("" | "日记")),
+                    "请仅为没有指定父文档的新日记自动建立年月目录"
+                );
+                ensure!(
+                    data["date"].as_str().is_some_and(|s| !s.is_empty()),
+                    "请先选择日记日期"
+                );
+                return vault.create_diary(&id, data, pass).context(
+                    "日记未保存，请检查年月文档的重名、加锁和冲突状态。请保留当前编辑内容",
+                );
+            }
+            return vault
+                .put_note(&id, rev, &data, pass, parent_rev)
+                .context("保存失败，请核对笔记版本、父文档、密码和可用空间。请保留当前编辑内容");
+        }
         "table" => {
             ensure!(pass.is_none(), "数据表不能单独加锁");
             check_table(&mut data, &id)?
@@ -309,7 +347,6 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
     let pass = req["password"].as_str().filter(|s| !s.is_empty());
     match op {
         "metadata" => vault.metadata(id()?).context("找不到该记录"),
-        "overview" => Ok(Value::Array(vault.overview()?)),
         "list" if req["deletedOnly"] == true => {
             let mut rows = vault.deleted()?;
             if let Some(kind) = req["kind"].as_str() {

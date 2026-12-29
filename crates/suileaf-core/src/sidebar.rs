@@ -4,7 +4,30 @@ use super::records::{readable, table_list};
 use super::text;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use suileaf_store::Vault;
+use suileaf_store::{Vault, project_note_tree};
+
+/// Older SiYuan imports used hexadecimal sequences as icon strings. Decode
+/// them only for presentation. Edits always start with the original via get.
+fn display_icon(item: &mut Value) {
+    if item["siyuanId"].is_string()
+        && item["sourceIcon"].is_null()
+        && let Some(raw) = item["icon"].as_str()
+    {
+        if let Some(icon) = suileaf_import::siyuan_emoji(raw) {
+            item["icon"] = json!(icon);
+        } else if let Some(data) = item.as_object_mut() {
+            data.remove("icon");
+        }
+    }
+}
+
+fn navigation_fields(item: &mut Value) {
+    display_icon(item);
+    if let Some(fields) = item.as_object_mut() {
+        fields.remove("siyuanId");
+        fields.remove("notebook");
+    }
+}
 
 fn brief(mut item: Value) -> Value {
     let private = !readable(&item);
@@ -19,6 +42,9 @@ fn brief(mut item: Value) -> Value {
     }
     for key in [
         "path",
+        "parentId",
+        "siyuanId",
+        "sourcePath",
         "title",
         "icon",
         "date",
@@ -29,6 +55,11 @@ fn brief(mut item: Value) -> Value {
         if item[key].is_string() || (key == "favorite" && item[key].is_boolean()) {
             result[key] = item[key].take();
         }
+    }
+    if result["siyuanId"].is_string()
+        && let Some(name) = item["notebook"]["name"].as_str()
+    {
+        result["notebook"] = json!({"name":name});
     }
     if result["kind"] == "note"
         && item["tags"]
@@ -65,6 +96,19 @@ fn notebooks(vault: &Vault) -> Result<Value> {
 
 pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
     match op {
+        "overview" => {
+            let mut notes = vault.overview()?;
+            project_note_tree(&mut notes);
+            notes.iter_mut().for_each(display_icon);
+            Ok(Value::Array(notes))
+        }
+        "ancestors" => {
+            let mut chain = vault
+                .ancestors(text(req, "id")?, req["path"].as_str())
+                .context("无法读取上级文档，请刷新笔记目录")?;
+            chain.iter_mut().for_each(navigation_fields);
+            Ok(Value::Array(chain))
+        }
         "notebooks" => notebooks(vault),
         "createNotebook" => vault
             .create_notebook(text(req, "path")?)
@@ -79,6 +123,8 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
                     notes.push(brief(note))
                 }
             })?;
+            project_note_tree(&mut notes);
+            notes.iter_mut().for_each(navigation_fields);
             notes.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
             let tables = table_list(vault)?.into_iter().map(brief).collect();
             let mut result = json!({});

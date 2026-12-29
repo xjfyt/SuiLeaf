@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use background::Worker;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
+pub use suileaf_import::siyuan_emoji;
 use suileaf_store::Vault;
 
 fn text<'a>(req: &'a Value, key: &str) -> Result<&'a str> {
@@ -69,7 +70,8 @@ impl Service {
         }
         let vault = self.vault.as_mut().context("请先解锁岁笺")?;
         match op {
-            "sidebar" | "notebooks" | "createNotebook" | "renameNotebook" => {
+            "sidebar" | "overview" | "ancestors" | "notebooks" | "createNotebook"
+            | "renameNotebook" => {
                 if op == "renameNotebook" {
                     ensure!(!self.worker.busy(), "请等待同步结束，再重命名笔记本");
                 }

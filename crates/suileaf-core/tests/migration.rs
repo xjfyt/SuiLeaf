@@ -273,3 +273,67 @@ fn spreadsheet_paste_retains_duplicates_and_escapes_formula_like_text_on_export(
     assert_eq!(escaped["rows"][1]["c2"], "'=1+2");
     Ok(())
 }
+
+#[test]
+fn imported_tree_can_grow_and_export_while_the_source_stays_unchanged() -> Result<()> {
+    let root = tempdir()?;
+    let source = root.path().join("source");
+    let base = synthetic_book(&source)?;
+    let mut service = empty_library(root.path())?;
+    let mut folder = base;
+    for (id, title, icon) in [
+        ("year", "2000年", "1f4c5"),
+        ("month", "2月", "1f5d3-fe0f"),
+        ("entry", "2月29日", "1f469-200d-1f33e"),
+    ] {
+        let item = json!({"ID":id, "Type":"NodeDocument",
+            "Properties":{"title":title,"icon":icon},"Children":[]});
+        fs::write(folder.join(format!("{id}.sy")), serde_json::to_vec(&item)?)?;
+        folder = folder.join(id);
+        fs::create_dir(&folder)?;
+    }
+    let report = preview(&mut service, &source, "siyuan")?;
+    let receipt = import(&mut service, &source, &report)?;
+    assert_eq!(receipt["imported"], 3);
+    let tree = service.call(json!({"op":"sidebar"}))?;
+    let notes = tree["notes"].as_array().context("missing tree")?;
+    assert_eq!(notes.len(), 3);
+    assert!(notes.iter().all(|n| n["path"] == "测试笔记本"));
+    let leaf = notes
+        .iter()
+        .find(|n| n["title"] == "2月29日")
+        .context("missing leaf")?;
+    assert_eq!(leaf["icon"], "👩‍🌾");
+    assert_eq!(leaf["sourcePath"], "测试笔记本/2000年/2月");
+    let child = service.call(json!({"op":"save","kind":"note","parentRev":leaf["rev"],
+        "data":{"title":"早晨","icon":"🌻","body":"果园","parentId":leaf["id"]}}))?;
+    assert_eq!(child["path"], "测试笔记本");
+    let chain =
+        service.call(json!({"op":"ancestors","id":child["parentId"],"path":child["path"]}))?;
+    assert_eq!(chain[0]["title"], "2000年");
+    assert_eq!(chain[1]["title"], "2月");
+    assert_eq!(chain[2]["id"], leaf["id"]);
+    assert!(
+        chain
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|n| n.get("body").is_none())
+    );
+    let dest = root.path().join("plain");
+    service.call(json!({"op":"export","path":dest}))?;
+    let exported: Value = serde_json::from_slice(&fs::read(dest.join("manifest.json"))?)?;
+    let rows = exported["notes"].as_array().context("missing index")?;
+    assert_eq!(rows.len(), 4);
+    for item in notes.iter().chain([&child]) {
+        let saved = rows
+            .iter()
+            .find(|v| v["id"] == item["id"])
+            .context("missing exported note")?;
+        for key in ["icon", "path", "parentId", "sourcePath"] {
+            assert_eq!(saved[key], item[key], "missing {key}");
+        }
+    }
+    assert_eq!(report, preview(&mut service, &source, "siyuan")?);
+    Ok(())
+}
