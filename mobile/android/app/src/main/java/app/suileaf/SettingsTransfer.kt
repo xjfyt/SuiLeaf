@@ -25,7 +25,8 @@ internal fun MainActivity.saveArchive(plaintext: Boolean) {
         .setPositiveButton("选择位置") { _, _ ->
             val ext = if (plaintext) "zip" else "suileaf"
             val mime = if (plaintext) "application/zip" else "application/octet-stream"
-            createFile("SuiLeaf-${today()}.$ext", mime) { uri ->
+            val filename = if (plaintext) "笔记导出" else "笔记备份"
+            createFile("$filename-${today()}.$ext", mime) { uri ->
                 val active = activeCheck()
                 transfer(title, "保存未完成。请保留旧备份，并重新选择可直接读写的空白文件。", {
                     check(active())
@@ -89,7 +90,7 @@ private fun exportSummary(report: JSONObject): String = buildString {
 internal fun MainActivity.showRestore() {
     val options = arrayOf("用主密码恢复加密备份", "用恢复码恢复加密备份", "从已有 S3 仓库恢复")
     showDialog(AlertDialog.Builder(this)
-        .setTitle("在此设备恢复岁笺")
+        .setTitle("在此设备恢复笔记库")
         .setItems(options) { _, index ->
             if (index == 2) showSyncConfig(JSONObject(), restoring = true)
             else chooseFile("*/*") { uri ->
@@ -165,7 +166,7 @@ private fun MainActivity.transfer(
     label: String, failure: String, work: () -> JSONObject, done: (JSONObject) -> Unit
 ) {
     val progress = showDialog(AlertDialog.Builder(this).setTitle(label)
-        .setMessage("正在处理文件，请保持岁笺在前台。").setCancelable(false))
+        .setMessage("正在处理文件，请保持应用在前台。").setCancelable(false))
     worker(work, {
         progress.dismiss()
         showDialog(AlertDialog.Builder(this).setTitle("操作未完成")

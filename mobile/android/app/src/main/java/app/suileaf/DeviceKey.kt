@@ -109,7 +109,7 @@ internal class DeviceKey(private val host: MainActivity) {
 
     fun enroll(password: String, done: () -> Unit) {
         if (enabled) return
-        use("开启岁笺生物识别", { cipher ->
+        use("开启生物识别", { cipher ->
             cipher.init(Cipher.ENCRYPT_MODE, createKey())
         }) { cipher ->
             val clear = password.toByteArray(Charsets.UTF_8)
@@ -130,7 +130,7 @@ internal class DeviceKey(private val host: MainActivity) {
 
     fun unlock(done: (String) -> Unit) {
         var encrypted: ByteArray? = null
-        use("解锁岁笺", { cipher ->
+        use("解锁笔记库", { cipher ->
             val bytes = file.readFully()
             require(bytes.size > 28)
             encrypted = bytes.copyOfRange(12, bytes.size)

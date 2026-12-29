@@ -34,7 +34,23 @@ android {
 }
 
 kotlin { jvmToolchain(17) }
-dependencies { testImplementation("junit:junit:4.13.2") }
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    // Android's local test stubs do not implement org.json.
+    testImplementation("org.json:json:20240303")
+}
+
+// Share only the reviewed catalog with the native clients. Do not package
+// unrelated repository assets, even if more files are added later.
+val catalog = rootProject.layout.projectDirectory.file("../../assets/emoji.tsv")
+val iconAssets = layout.buildDirectory.dir("generated/noteIcons")
+val prepareNoteIcons = tasks.register<Sync>("prepareNoteIcons") {
+    inputs.file(catalog)
+    from(catalog)
+    into(iconAssets)
+}
+android.sourceSets.getByName("main").assets.srcDir(iconAssets)
+tasks.named("preBuild").configure { dependsOn(prepareNoteIcons) }
 
 // Use Cargo's own dependency tracking, including changes in workspace crates.
 for (profile in listOf("debug", "release")) {

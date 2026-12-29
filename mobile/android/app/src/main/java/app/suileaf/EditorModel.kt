@@ -69,3 +69,8 @@ internal fun localLinks(markdown: String, includeTables: Boolean = true): List<L
         .distinctBy { it.type to it.id }
         .take(128)
         .toList()
+
+internal fun localizedNoteDay(value: String): String = runCatching {
+    val date = java.time.LocalDate.parse(value)
+    "${date.year}年${date.monthValue}月${date.dayOfMonth}日"
+}.getOrDefault(value)

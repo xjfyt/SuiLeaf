@@ -29,7 +29,6 @@ private class LoginPage(private val host: MainActivity, form: View) : LinearLayo
         val landscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val split = width >= host.dp(900) || (landscape && width >= host.dp(620))
         val inset = host.dp(if (width < host.dp(360)) 12 else 20)
-        val typeScale = resources.configuration.fontScale.coerceIn(1f, 1.8f)
         orientation = if (split) HORIZONTAL else VERTICAL
         if (split) {
             sheet.width = minOf(width / 2, host.dp(410))
@@ -42,7 +41,6 @@ private class LoginPage(private val host: MainActivity, form: View) : LinearLayo
             scene.width = minOf(width, host.dp(560))
             scene.height = (scene.width * 0.72f).toInt().coerceIn(host.dp(232), host.dp(356))
         }
-        scene.height += (host.dp(130) * (typeScale - 1f)).toInt()
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
 }
@@ -142,7 +140,7 @@ internal fun MainActivity.renderLogin(existing: Boolean) {
                 showDialog(AlertDialog.Builder(this).setTitle("保存离线恢复码")
                     .setMessage("$recovery\n\n请抄下恢复码并与设备分开保管。它能重设主密码，无法代替单篇笔记密码。")
                     .setCancelable(false)
-                    .setPositiveButton("已保存，进入岁笺") { _, _ -> loginComplete() })
+                    .setPositiveButton("已保存，开始写作") { _, _ -> loginComplete() })
             }
         }
     }

@@ -13,6 +13,7 @@ import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.inputmethod.BaseInputConnection
@@ -84,15 +85,19 @@ private class JournalInput(host: MainActivity, initial: String, heading: Boolean
     }
 }
 
-private val metadata = listOf("id", "rev", "locked", "deleted", "conflict", "kind", "updatedAt")
-
-fun MainActivity.renderEditor(note: JSONObject, password: String?) {
+internal fun MainActivity.renderEditor(
+    note: JSONObject, password: String?, placement: DraftPlacement?, focusDraft: Boolean,
+) {
     val pageCurrent = activeCheck()
     val privateNote = password != null || note.optBoolean("locked")
-    val heading = JournalInput(this, note.str("title"), true).apply { hint = "标题" }
+    val day = note.str("date")
+    val initialTitle = note.str("title")
+    val defaultDate = day.isNotBlank() && (initialTitle == day || placement == DraftPlacement.Diary)
+    val heading = JournalInput(this, if (defaultDate) "" else initialTitle, true).apply {
+        hint = if (defaultDate) localizedNoteDay(day) else "未命名文档"
+    }
     val body = JournalInput(this, note.str("body"), false).apply { hint = "写下此刻的想法…" }
     val tables = if (privateNote) null else TableComponents(this) { body.committed }
-    val day = note.str("date")
     val status = text(if (note.has("rev")) "已保存到本机" else "输入后自动保存", 12, Faded).apply {
         gravity = Gravity.START
         includeFontPadding = false
@@ -129,7 +134,8 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
         MutableList(array.length()) { i -> array.optString(i) }
     } ?: mutableListOf()
     var favorite = note.optBoolean("favorite")
-    val base = JSONObject(note.toString()).apply { metadata.forEach { remove(it) } }
+    val base = noteData(note)
+    val locationLabel = text(day.ifEmpty { if (privateNote) "私密笔记" else "笔记" }, 15, Ink, true)
     var id = note.str("id").takeIf { it.isNotBlank() }
     var rev = note.str("rev").takeIf { it.isNotBlank() }
     fun rememberCurrent() {
@@ -137,7 +143,7 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
             id?.let { rememberNote(it) }
         }
     }
-    val cursor = EditorRevision(id, rev)
+    val writes = DocumentWrites(note, placement)
     val pending = Handler(Looper.getMainLooper())
     var serial = 0L
     var acknowledged = 0L
@@ -153,26 +159,11 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
     }
 
     fun snapshot(): JSONObject = JSONObject(base.toString())
-        .put("body", body.committed).put("title", heading.committed)
+        .put("body", body.committed)
+        .put("title", if (defaultDate && heading.committed.isBlank()) day else heading.committed)
         .put("tags", JSONArray(tags)).put("favorite", favorite)
 
-    // These fields belong to the serial worker. A background flush may already be
-    // queued while a previous save receipt still waits for the main thread.
-    var originalCreation = note.str("createdAt")
-    var copied = false
-    var locked = privateNote
-    fun persist(at: Long, data: JSONObject): JSONObject {
-        if (at > cursor.saved && !copied) {
-            if (originalCreation.isNotBlank()) data.put("createdAt", originalCreation)
-            val result = invokeCore(json("op" to "save", "kind" to "note",
-                "id" to cursor.id, "rev" to cursor.rev, "data" to data, "password" to password))
-            cursor.accept(at, result.getString("id"), result.getString("rev"))
-            originalCreation = result.str("createdAt", originalCreation)
-            locked = result.optBoolean("locked", true)
-        }
-        return json("id" to cursor.id, "rev" to cursor.rev, "locked" to locked,
-            "createdAt" to originalCreation)
-    }
+    fun persist(at: Long, data: JSONObject) = writes.persist(at, data, password, ::invokeCore)
 
     fun flush(finish: (() -> Unit)? = null) {
         if (!pageCurrent()) return
@@ -196,7 +187,10 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
             failure = false
             id = result.getString("id")
             rev = result.getString("rev")
-            result.str("createdAt").takeIf { it.isNotBlank() }?.let { base.put("createdAt", it) }
+            if (base.str("parentId") != result.str("parentId") && placement == DraftPlacement.Diary) {
+                parentTrail(locationLabel, result.str("parentId"), result.str("path"))
+            }
+            adoptPlacement(base, result)
             acknowledged = at
             if (!result.optBoolean("locked", true)) rememberCurrent()
             savedLocally()
@@ -232,7 +226,7 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
         if (!busy && !heading.composing && !body.composing && canEdit()) {
             flush {
                 val current = snapshot().put("id", id).put("rev", rev).put("locked", privateNote)
-                goEditor(current, password)
+                goEditor(current, password, placement.takeIf { id == null })
             }
         }
     }
@@ -247,7 +241,7 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
             saveOnHide {
                 try { persist(at, data) }
                 catch (error: Exception) {
-                    rememberEdit(vault, cursor.id, data, password)
+                    rememberEdit(vault, writes.cursor.id, data, password)
                     throw error
                 }
             }
@@ -270,14 +264,14 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
             .setPositiveButton("另存副本") { _, _ ->
                 pending.removeCallbacks(saveTask)
                 suspendEditing(true)
-                val copy = snapshot().put("title", "副本 · " + heading.committed)
+                val copy = detachedCopy(snapshot(), "副本 · ")
                 worker({
-                    cursor.id?.let { source ->
+                    writes.cursor.id?.let { source ->
                         // An intervening protection change must not become a plain-text copy.
                         invokeCore(json("op" to "get", "id" to source, "password" to password))
                     }
                     invokeCore(json("op" to "save", "kind" to "note", "data" to copy,
-                        "password" to password)).also { copied = true }
+                        "password" to password)).also { writes.markCopied() }
                 }, { suspendEditing(false); toast(it) }) {
                     suspendEditing(false)
                     acknowledged = serial
@@ -303,14 +297,18 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
 
     fun openActions() {
         if (!canEdit()) return
-        val choices = listOf("编辑标签", if (favorite) "移出收藏" else "加入收藏",
+        val choices = mutableListOf("编辑标签", if (favorite) "移出收藏" else "加入收藏",
             if (privateNote) "更改或解除密码" else "设置单篇密码", "历史版本", "移入回收站", setupLabel)
+        if (!privateNote && (id != null || serial > 0)) choices.add("新建子文档")
         showDialog(AlertDialog.Builder(this).setTitle("笔记操作").setIcon(lineIcon("note"))
             .setItems(choices.toTypedArray()) { _, index ->
                 when (index) {
                     0 -> editTags()
                     1 -> { favorite = !favorite; markChanged(); toast(if (favorite) "已加入收藏" else "已移出收藏") }
                     5 -> goSettings()
+                    6 -> flush {
+                        newChild(json("kind" to "note", "id" to id, "rev" to rev))
+                    }
                     else -> flush {
                         val currentId = id
                         val currentRev = rev
@@ -459,11 +457,10 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
     val top = row().apply { clipChildren = false }
     top.add(iconButton("folder", "打开笔记目录") { openDirectory() })
     top.gap(8)
-    val label = day.ifEmpty { if (privateNote) "私密笔记" else "笔记" }
     val info = column().apply {
         gravity = Gravity.CENTER_VERTICAL
         minimumHeight = dp(46)
-        add(text(label, 15, Ink, true).apply {
+        add(locationLabel.apply {
             includeFontPadding = false
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
@@ -486,7 +483,35 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
     top.add(iconButton("plus", "新建笔记") { newNote() })
     root.add(top)
     root.gap(9)
-    root.add(heading)
+    val icon = text("", 25).apply {
+        gravity = Gravity.CENTER
+        background = listFeedback(21)
+        isSaveEnabled = false
+    }
+    fun renderIcon() {
+        val glyph = noteIcon(base)
+        icon.text = glyph
+        val fallback = if (day.isNotBlank()) "calendar" else "note"
+        val placeholder = if (glyph.isEmpty()) lineIcon(fallback, 23, Faded) else null
+        icon.setCompoundDrawablesRelative(placeholder, null, null, null)
+        icon.setPaddingRelative(if (glyph.isEmpty()) dp(10) else 0, 0, 0, 0)
+        icon.contentDescription = if (glyph.isEmpty()) "选择文档图标" else "更换文档图标 $glyph"
+    }
+    renderIcon()
+    icon.setOnClickListener {
+        if (!canEdit() || !heading.isEnabled) return@setOnClickListener
+        pickNoteIcon(noteIcon(base)) { chosen ->
+            if (canEdit() && chosen != base.str("icon")) {
+                base.put("icon", chosen)
+                renderIcon()
+                markChanged()
+            }
+        }
+    }
+    root.add(row().apply {
+        addView(icon, dp(44), dp(48))
+        add(heading, 1f)
+    })
     tables?.let { root.add(it.view) }
     root.add(body, 1f)
     root.add(previewPane, 1f)
@@ -510,7 +535,29 @@ fun MainActivity.renderEditor(note: JSONObject, password: String?) {
     footer.gap(7)
     footer.add(save)
     root.add(footer)
+    heading.setOnEditorActionListener { _, action, event ->
+        val enter = event?.keyCode == KeyEvent.KEYCODE_ENTER
+        when {
+            heading.composing -> false
+            enter && event?.action == KeyEvent.ACTION_DOWN -> true
+            enter || action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_DONE ->
+                body.requestFocus()
+            else -> false
+        }
+    }
     replaceContent(root)
+    val origin = placement as? DraftPlacement.Child
+    parentTrail(locationLabel, origin?.parentId ?: note.str("parentId"),
+        if (origin == null) note.str("path") else null, origin?.revision)
+    if (focusDraft && id == null) {
+        val target = if (placement == DraftPlacement.Diary) body else heading
+        target.requestFocus()
+        target.post {
+            if (pageCurrent() && target.isAttachedToWindow && target.hasFocus()) {
+                getSystemService(InputMethodManager::class.java)?.showSoftInput(target, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
     rememberCurrent()
     tables?.update()
 }

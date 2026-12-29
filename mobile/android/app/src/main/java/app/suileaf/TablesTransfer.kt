@@ -65,7 +65,7 @@ internal fun MainActivity.exportTable(id: String, view: JSONObject) {
                 .setMessage("${options[index]}包含 $count 行。$warnings 能读取文件的人都能看到导出的明细。")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("选择位置") { _, _ ->
-                    createFile("SuiLeaf-${today()}.csv", "text/csv") { uri ->
+                    createFile("数据表-${today()}.csv", "text/csv") { uri ->
                         val active = activeCheck()
                         worker({
                             require(active() && uri.scheme == ContentResolver.SCHEME_CONTENT)

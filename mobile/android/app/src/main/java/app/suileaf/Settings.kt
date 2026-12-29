@@ -3,13 +3,13 @@ package app.suileaf
 import android.app.AlertDialog
 import android.content.res.ColorStateList
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import org.json.JSONObject
@@ -19,7 +19,8 @@ import java.time.format.DateTimeFormatter
 
 /** Keep the icon, label and chevron in one accessibility target. */
 private fun MainActivity.settingRow(
-    label: String, icon: String, destructive: Boolean = false, action: () -> Unit
+    label: String, icon: String, destructive: Boolean = false, disclosure: Boolean = true,
+    action: () -> Unit
 ): Button = button(label, action = action).apply {
     setTextColor(if (destructive) Danger else Ink)
     typeface = Typeface.DEFAULT
@@ -33,32 +34,32 @@ private fun MainActivity.settingRow(
     )
     elevation = 0f
     setCompoundDrawablesRelative(
-        lineIcon(icon, 21, if (destructive) Danger else Pine), null, lineIcon("right", 16, Faded), null
+        lineIcon(icon, 21, if (destructive) Danger else Pine), null,
+        if (disclosure) lineIcon("right", 16, Faded) else null, null
     )
     compoundDrawablePadding = dp(13)
     setPaddingRelative(dp(13), dp(10), dp(12), dp(10))
 }
 
 private fun MainActivity.settingsGroup(
-    body: LinearLayout, title: String, first: Button, second: Button, description: String? = null
+    body: LinearLayout, title: String, vararg entries: View, description: String? = null
 ) {
-    body.gap(22)
-    body.add(text(title, 16, Ink, true).apply {
+    if (body.childCount > 0) body.gap(18)
+    body.add(text(title, 15, Ink, true).apply {
         isAccessibilityHeading = true
         setPaddingRelative(dp(10), 0, dp(10), 0)
     })
     body.gap(8)
     body.add(column(4).apply {
         background = glass(23)
-        add(first)
-        addView(View(context).apply {
-            setBackgroundColor(Border)
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 1).apply {
-            marginStart = dp(47)
-            marginEnd = dp(14)
-        })
-        add(second)
+        // Android skips hidden rows when placing these dividers as sync state changes.
+        dividerDrawable = GradientDrawable().apply {
+            setSize(1, 1)
+            setColor(Border)
+        }
+        dividerPadding = dp(14)
+        showDividers = LinearLayout.SHOW_DIVIDER_MIDDLE
+        entries.forEach { add(it) }
     })
     if (description == null) return
     body.gap(7)
@@ -84,22 +85,22 @@ private fun MainActivity.appearanceRow(
 }
 
 internal fun MainActivity.renderSettings() {
-    val body = column(20)
-    body.add(row().apply {
-        add(iconButton("back", "返回写作") { back() })
-        gap(14)
-        add(text("设置", 28, Ink, true).apply { isAccessibilityHeading = true }, 1f)
-    })
-    replaceContent(ScrollView(this).apply { addView(body) })
+    val body = writingComponent("设置")
+    // Keep one vertical list on tablets and recalculate its insets on rotation.
+    body.addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
+        val inset = maxOf(dp(18), (right - left - dp(640)) / 2)
+        if (inset != view.paddingLeft) {
+            view.setPadding(inset, view.paddingTop, inset, view.paddingBottom)
+        }
+    }
     val modeRow = appearanceRow("主题", "eye", appearanceMode,
-        mapOf("system" to "跟随系统", "light" to "浅色", "abyss" to "深色")
+        mapOf("system" to "跟随系统", "light" to "浅色", "abyss" to "深色 Abyss")
     ) { updateAppearance(it, appearanceAccent) }
     val accentRow = appearanceRow("强调色", "edit", appearanceAccent,
         mapOf("blue" to "蓝色", "teal" to "青色", "violet" to "紫色", "rose" to "玫红")
     ) { updateAppearance(appearanceMode, it) }
     settingsGroup(body, "外观", modeRow, accentRow)
-    body.gap(22)
-    val summary = text("正在读取同步状态", 19, Ink, true).apply {
+    val summary = text("正在读取同步状态", 16, Ink, true).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     val details = text("", 14, Faded)
@@ -108,17 +109,11 @@ internal fun MainActivity.renderSettings() {
         visibility = View.GONE
     }
     val conflicts = settingRow("核对冲突", "link") { showConflicts() }
-    val configure = button("设置 S3") {
+    val configure = settingRow("设置 S3", "cloud") {
         request(json("op" to "syncConfig")) { showSyncConfig(it) }
-    }.apply {
-        setCompoundDrawablesRelative(lineIcon("settings", 18), null, null, null)
-        compoundDrawablePadding = dp(6)
     }
-    val sync = button("立即同步", true) {
+    val sync = settingRow("立即同步", "sync", disclosure = false) {
         request(json("op" to "sync")) { status -> statusObserver?.invoke(status) }
-    }.apply {
-        setCompoundDrawablesRelative(lineIcon("sync", 18, OnAccent), null, null, null)
-        compoundDrawablePadding = dp(6)
     }
     val unlink = settingRow("移除本机同步配置", "close", destructive = true) {
         showDialog(AlertDialog.Builder(this).setTitle("移除本机连接？")
@@ -131,50 +126,23 @@ internal fun MainActivity.renderSettings() {
     unlink.visibility = View.GONE
     conflicts.visibility = View.GONE
     configure.isEnabled = false
-    val compact = resources.configuration.run { screenWidthDp < 360 || fontScale > 1.18f }
-    val actions = if (compact) column() else row()
-    val syncGap = View(this).apply { visibility = View.GONE }
-    actions.apply {
-        val weight = if (compact) 0f else 1f
-        add(configure, weight)
-        addView(syncGap, dp(8), dp(8))
-        add(sync, weight)
-    }
-    body.add(column(16).apply {
-        background = glass(27)
-        add(row().apply {
-            addView(ImageView(context).apply {
-                background = surface(Mist, 24)
-                setImageDrawable(lineIcon("cloud", 26))
-                val inset = dp(11)
-                setPadding(inset, inset, inset, inset)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-            }, dp(48), dp(48))
-            gap(13)
-            add(column().apply {
-                add(text("S3 同步", 13, Pine, true).apply { isAccessibilityHeading = true })
-                gap(2)
-                add(summary)
-            }, 1f)
-        })
-        gap(12)
+    val statusInfo = column().apply {
+        setPaddingRelative(dp(13), dp(10), dp(13), dp(12))
+        add(summary)
+        gap(4)
         add(details)
         add(error)
-        gap(15)
-        add(actions)
-        add(conflicts)
-        add(unlink)
-    })
+    }
+    settingsGroup(body, "同步", statusInfo, configure, sync, conflicts, unlink)
     val backup = settingRow("保存加密备份", "download") { saveArchive(false) }
     val export = settingRow("导出明文 ZIP", "upload") { saveArchive(true) }
     settingsGroup(body, "备份与导出", backup, export,
-        "加密备份可在新设备上恢复。明文 ZIP 可直接阅读，请保存在可信位置。")
+        description = "加密备份可在新设备上恢复。明文 ZIP 可直接阅读，请妥善保管。")
     val biometric = settingRow(if (biometricEnabled) "关闭生物识别" else "开启生物识别", "fingerprint") {
         if (biometricEnabled) disableBiometric() else enableBiometric()
     }
-    settingsGroup(body, "隐私保护", biometric, settingRow("立即锁定", "lock") { lock() },
-        "生物识别仅用于本机解锁。独立加锁的笔记仍需单篇密码。")
+    settingsGroup(body, "隐私保护", biometric, settingRow("立即锁定", "lock", disclosure = false) { lock() },
+        description = "生物识别仅用于本机解锁。独立加锁的笔记仍需单篇密码。")
     body.gap(16)
 
     statusObserver = { status ->
@@ -200,11 +168,10 @@ internal fun MainActivity.renderSettings() {
         error.visibility = if (configured && !running && problem.isNotBlank()) View.VISIBLE else View.GONE
         error.text = problem
         sync.visibility = if (configured) View.VISIBLE else View.GONE
-        syncGap.visibility = sync.visibility
         unlink.visibility = sync.visibility
         conflicts.visibility = if (count > 0) View.VISIBLE else View.GONE
         conflicts.text = "核对 $count 个冲突"
-        configure.text = if (configured) "编辑连接" else "设置 S3"
+        configure.text = if (configured) "编辑 S3 连接" else "设置 S3"
         sync.text = if (running) "正在同步" else "立即同步"
         for (action in listOf(sync, backup, export, conflicts, configure, unlink)) {
             action.isEnabled = !running
@@ -243,8 +210,8 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
         buttonTintList = ColorStateList.valueOf(Pine)
         panel.add(this)
     }
-    val note = if (restoring) "使用已有岁笺的连接信息和创建云端库时的主密码。"
-        else "请使用岁笺专属路径。连接凭据仅存于本机加密库。"
+    val note = if (restoring) "请填写已有云端库的连接信息和建库时的主密码。"
+        else "请为笔记库单独设置路径。连接凭据仅存于本机加密库。"
     panel.add(text(note, 14, Ink).apply {
         background = glass(17)
         setPadding(dp(14), dp(11), dp(14), dp(11))

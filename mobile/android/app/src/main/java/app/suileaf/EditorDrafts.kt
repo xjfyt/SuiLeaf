@@ -72,8 +72,7 @@ fun MainActivity.recallDraft() {
                 // A remote device might have added an independent lock after this edit.
                 invokeCore(json("op" to "get", "id" to pending.source))
             }
-            val copy = pending.decrypt(password)
-            copy.put("title", "恢复副本 · " + copy.str("title"))
+            val copy = detachedCopy(pending.decrypt(password), "恢复副本 · ")
             val saved = invokeCore(json("op" to "save", "kind" to "note", "data" to copy, "password" to password))
             InterruptedEdit.queue.remove(pending)
             saved

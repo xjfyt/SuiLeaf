@@ -6,12 +6,10 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RadialGradient
 import android.graphics.Shader
-import android.graphics.Typeface
-import android.view.Gravity
-import android.widget.FrameLayout
+import android.view.View
 
 /** Shared lock-screen motifs, laid out for the short mobile header. No bitmap or offscreen buffer. */
-internal class LoginLandscape(host: MainActivity) : FrameLayout(host) {
+internal class LoginLandscape(host: MainActivity) : View(host) {
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val night = darkMode
@@ -33,24 +31,8 @@ internal class LoginLandscape(host: MainActivity) : FrameLayout(host) {
     )
 
     init {
-        setWillNotDraw(false)
         isSaveEnabled = false
-        val brand = host.column()
-        brand.add(host.text("岁笺", 34, Pine).apply {
-            typeface = Typeface.SERIF
-            letterSpacing = 0.10f
-            gravity = Gravity.CENTER
-            isAccessibilityHeading = true
-        })
-        brand.add(host.text("SUILEAF", 11, Pine, true).apply {
-            gravity = Gravity.CENTER
-            letterSpacing = 0.24f
-            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        })
-        addView(brand, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
-            marginStart = host.dp(28)
-            topMargin = host.dp(18)
-        })
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
     }
 
     private fun fill(canvas: Canvas, color: Int) {

@@ -4,7 +4,6 @@ import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
-import android.graphics.Typeface
 import android.content.res.Configuration
 import android.net.ConnectivityManager
 import android.net.Network
@@ -110,9 +109,9 @@ class MainActivity : Activity() {
         }
         body = FrameLayout(this)
         root.addView(body)
-        cover = text("岁笺", 26, Pine, true).apply {
+        cover = text("", 26, Pine, true).apply {
             gravity = Gravity.CENTER
-            typeface = Typeface.SERIF
+            contentDescription = "已遮挡"
             setBackgroundColor(Paper)
             isClickable = true
         }
@@ -171,7 +170,7 @@ class MainActivity : Activity() {
     }
 
     private fun initialize() {
-        page("岁笺", "正在打开本机资料库…")
+        page("正在打开笔记库…")
         worker({
             val cleaned = runCatching { cleanupTransferCache(cacheDir) }.isSuccess
             decodeReply(NativeBridge.open(vaultDir.absolutePath))
@@ -244,10 +243,10 @@ class MainActivity : Activity() {
         return { token == pageToken && !isFinishing && !isDestroyed }
     }
 
-    fun worker(
-        work: () -> JSONObject,
+    fun <T> worker(
+        work: () -> T,
         fail: (String) -> Unit = { toast(it) },
-        done: (JSONObject) -> Unit
+        done: (T) -> Unit
     ) {
         val current = activeCheck()
         io.execute {
@@ -353,7 +352,12 @@ class MainActivity : Activity() {
     fun goTables(tableId: String = "ledger") = component { renderTables(tableId) }
     fun openDirectory() = component { renderNotes() }
     fun goSettings() = component { renderSettings() }
-    fun newNote(path: String = "") = goEditor(json("path" to path))
+    fun newNote(path: String = "") = goEditor(json("path" to path), focusDraft = true)
+
+    internal fun directoryFocusId(): String? = when (val target = location) {
+        is WritingLocation.Document -> target.id
+        is WritingLocation.Blank -> (target.placement as? DraftPlacement.Child)?.parentId
+    }
 
     fun rememberNote(id: String) {
         if (!session || !editing) return
@@ -364,7 +368,8 @@ class MainActivity : Activity() {
         val id = when (val selected = location) {
             is WritingLocation.Document -> selected.id
             is WritingLocation.Blank -> {
-                goEditor(json("path" to selected.path, "date" to selected.date.takeIf(String::isNotEmpty)))
+                goEditor(json("path" to selected.path, "date" to selected.date.takeIf(String::isNotEmpty)),
+                    placement = selected.placement)
                 return
             }
         }
@@ -383,14 +388,17 @@ class MainActivity : Activity() {
         }
     }
 
-    fun goEditor(note: JSONObject, password: String? = null) = navigate {
+    internal fun goEditor(
+        note: JSONObject, password: String? = null,
+        placement: DraftPlacement? = null, focusDraft: Boolean = false,
+    ) = navigate {
         resetScreen()
         editing = true
         location = WritingLocation.capture(
             note.str("id"), note.str("path"), note.str("date"),
-            isProtected = password != null || note.optBoolean("locked")
+            isProtected = password != null || note.optBoolean("locked"), placement = placement
         )
-        renderEditor(note, password)
+        renderEditor(note, password, placement, focusDraft)
         scheduleTick(500)
     }
 
@@ -434,7 +442,7 @@ class MainActivity : Activity() {
         location = WritingLocation.Blank()
         changingAppearance = false
         setupLabel = "设置"
-        page("岁笺", "正在锁定…")
+        page("正在锁定…")
         worker({
             invokeCore(json("op" to "lock"))
                 .put("appearance", invokeCore(json("op" to "appearance")))
@@ -450,7 +458,7 @@ class MainActivity : Activity() {
             vaultId = result.str("vaultId")
             session = true
             onUserInteraction()
-            newNote()
+            goEditor(json())
             recallDraft()
             if (deferredNotice) {
                 deferredNotice = false
