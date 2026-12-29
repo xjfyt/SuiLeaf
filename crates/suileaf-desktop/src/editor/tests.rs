@@ -320,3 +320,85 @@ fn slash_table_note_is_a_single_use_picker_request_with_an_atomic_replacement() 
     assert!(!editor.take_table_request());
     assert!(editor.text().contains('|'));
 }
+
+#[test]
+fn secondary_click_uses_painted_selection_instead_of_the_nearest_byte() {
+    let mut renderer =
+        plinth_render::Renderer::offscreen(640.0, 480.0, 1.0, crate::theme::bg(), None, None)
+            .expect("offscreen renderer");
+    let area = Rect::new(20., 34., 540., 270.);
+    for source in [false, true] {
+        let mut editor = edit("甲乙👩‍🚀");
+        if source {
+            editor.command("source");
+        }
+        editor.command("selectAll");
+        let mut point = Rect::default();
+        renderer.draw(|frame| point = editor.paint(frame, area, true));
+        let y = point.y + point.h / 2.;
+        assert!(editor.prepare_context(point.x - 4., y));
+        assert_eq!(editor.selection(), "甲乙👩‍🚀");
+        assert!(editor.prepare_context(area.right() - 40., y));
+        assert_eq!(editor.selection(), "");
+        assert_eq!(editor.caret(), editor.text().len());
+        assert_eq!(editor.revision(), 0);
+        assert!(editor.prepare_context(area.right() - 40., area.bottom() - 20.));
+        assert!(!editor.prepare_context(area.x - 10., y));
+        editor.preedit("hou");
+        assert!(!editor.prepare_context(point.x - 4., y));
+        assert!(editor.composing());
+    }
+}
+
+#[test]
+fn secondary_click_does_not_toggle_a_task_or_invoke_a_menu() {
+    let mut renderer =
+        plinth_render::Renderer::offscreen(640.0, 480.0, 1.0, crate::theme::bg(), None, None)
+            .expect("offscreen renderer");
+    let area = Rect::new(16., 30., 500., 370.);
+    let mut editor = edit("- [ ] 记录\n\n正文");
+    renderer.draw(|frame| {
+        editor.paint(frame, area, true);
+    });
+    let (x, y) = (4..110)
+        .step_by(3)
+        .find_map(|i| {
+            (0..100).step_by(3).find_map(|j| {
+                let point = (area.x + j as f32, area.y + i as f32);
+                editor.rich.task_at(point.0, point.1).map(|_| point)
+            })
+        })
+        .expect("visible task");
+    assert!(editor.prepare_context(x, y));
+    assert_eq!(editor.text(), "- [ ] 记录\n\n正文");
+    assert!(!editor.can_undo() && !editor.can_redo());
+    assert!(editor.command("find"));
+    assert!(!editor.prepare_context(x, y));
+    assert!(editor.is_searching());
+    editor.load("");
+    editor.insert("/");
+    renderer.draw(|frame| {
+        editor.paint(frame, area, true);
+    });
+    assert!(!editor.prepare_context(x, y));
+    assert!(editor.has_menu());
+    assert_eq!(editor.text(), "/");
+}
+
+#[test]
+fn menu_table_commands_follow_current_selection_and_undo() {
+    let mut editor =
+        edit("正文\n\n| 年 | 月 |\n| --- | --- |\n| 2026 | 12 |\n\n```\n| 甲 | 乙 |\n```");
+    editor.jump(editor.text().find("2026").unwrap());
+    assert!(editor.in_table());
+    let initial = editor.text().to_owned();
+    assert!(editor.command("row"));
+    assert!(editor.can_undo() && !editor.can_redo());
+    assert!(editor.command("undo"));
+    assert_eq!(editor.text(), initial);
+    assert!(editor.can_redo() && !editor.can_undo());
+    editor.jump(editor.text().find('甲').unwrap());
+    assert!(!editor.in_table());
+    editor.command("selectAll");
+    assert!(!editor.in_table());
+}

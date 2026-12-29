@@ -142,7 +142,7 @@ impl Notes {
             || ctx.field("tags") != tags(&self.note)
     }
 
-    pub(super) fn apply_details(&mut self, ctx: &mut Ctx) -> Result<()> {
+    pub(super) fn stage_details(&mut self, ctx: &Ctx) -> Result<()> {
         let date = ctx.field("date").trim();
         ensure!(
             date.is_empty()
@@ -174,8 +174,14 @@ impl Notes {
             }
             self.changed = Some(Instant::now());
         }
+        Ok(())
+    }
+
+    pub(super) fn apply_details(&mut self, ctx: &mut Ctx) -> Result<()> {
+        self.stage_details(ctx)?;
+        self.save(ctx, false)?;
         self.dismiss(ctx);
-        self.save(ctx, false)
+        Ok(())
     }
 
     pub(super) fn filter_references(&mut self, text: &str) {
@@ -310,6 +316,27 @@ impl Notes {
         Ok(())
     }
 
+    /// 本篇未变也可能有其他记录被加锁或删除，不能复用浮层出现前的标题和引用目标。
+    pub(super) fn refresh_drawer(&mut self, ctx: &mut Ctx) -> Result<()> {
+        let kind = self.drawer;
+        if matches!(
+            kind,
+            Drawer::Review
+                | Drawer::References
+                | Drawer::Insert
+                | Drawer::Backlinks
+                | Drawer::Attachments
+        ) {
+            let form = std::mem::take(&mut ctx.form);
+            self.drawer(ctx, kind)?;
+            ctx.form = form;
+            if kind == Drawer::References {
+                self.filter_references(ctx.field("refQuery"));
+            }
+        }
+        Ok(())
+    }
+
     fn pick(&mut self, ctx: &mut Ctx, index: usize) -> Result<()> {
         let item = self.items.get(index).context("列表已更新，请重新选择")?;
         let id = s(item, "id");
@@ -409,7 +436,39 @@ impl Notes {
         self.begin(ctx, Operation::Restore, req)
     }
 
+    /// 菜单和快捷键共用剪贴板与 Markdown 编辑命令。只有实际点击命令才访问剪贴板。
+    fn editor_action(&mut self, ctx: &mut Ctx, command: &str) -> Result<()> {
+        ensure!(
+            self.drawer == Drawer::None
+                && !self.composing
+                && !self.editor.composing()
+                && !self.querying()
+                && ctx.status["unlocked"] == true,
+            "请先结束当前输入或操作"
+        );
+        match command {
+            "copy" | "cut" => {
+                if !self.editor.selection().is_empty() {
+                    ctx.copy(self.editor.selection())?;
+                    if command == "cut" {
+                        drop(Zeroizing::new(self.editor.cut()));
+                    }
+                }
+            }
+            "paste" => self.paste_clipboard(ctx)?,
+            "reference" => self.drawer(ctx, Drawer::References)?,
+            "format" => self.drawer(ctx, Drawer::Format)?,
+            "insert" => self.drawer(ctx, Drawer::Insert)?,
+            _ if !self.editor.command(command) => ctx.toast("当前位置无法执行该操作"),
+            _ => {}
+        }
+        Ok(())
+    }
+
     pub(super) fn action(&mut self, ctx: &mut Ctx, action: &str) -> Result<()> {
+        if let Some(command) = action.strip_prefix("editor:") {
+            return self.editor_action(ctx, command);
+        }
         if self.querying()
             && action != "exitQuery"
             && (action.starts_with("fmt:")
@@ -667,15 +726,9 @@ impl Notes {
         {
             match ch.to_ascii_lowercase().as_str() {
                 "s" => return self.save(ctx, false),
-                "c" if !self.editor.selection().is_empty() => {
-                    return ctx.copy(self.editor.selection());
-                }
-                "x" if !self.editor.selection().is_empty() => {
-                    ctx.copy(self.editor.selection())?;
-                    drop(self.editor.cut());
-                    return Ok(());
-                }
-                "v" => return self.paste_clipboard(ctx),
+                "c" => return self.editor_action(ctx, "copy"),
+                "x" => return self.editor_action(ctx, "cut"),
+                "v" => return self.editor_action(ctx, "paste"),
                 _ => {}
             }
         }

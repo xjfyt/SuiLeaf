@@ -258,7 +258,7 @@ impl Notes {
         Ok(())
     }
 
-    fn refresh_clean(&mut self, ctx: &mut Ctx) -> Result<()> {
+    pub(super) fn refresh_clean(&mut self, ctx: &mut Ctx) -> Result<()> {
         let id = self.id().to_owned();
         let current = match metadata(ctx, &id) {
             Ok(head) => head,

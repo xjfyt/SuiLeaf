@@ -80,6 +80,27 @@ struct Line {
     tone: Tone,
 }
 
+impl Line {
+    fn selection_bounds(
+        &self,
+        part: usize,
+        selection: &std::ops::Range<usize>,
+    ) -> Option<(f32, f32)> {
+        let row = self.rows.get(part)?;
+        let start = self.start + row.start();
+        let end = self.start + row.end();
+        if selection.is_empty() || selection.start > end || selection.end <= start {
+            return None;
+        }
+        let a = row.x(selection.start.saturating_sub(self.start));
+        let mut b = row.x(selection.end.saturating_sub(self.start));
+        if selection.end > end && part + 1 == self.rows.len() {
+            b += 5.0;
+        }
+        Some((a, b))
+    }
+}
+
 struct Row {
     // 每一项是物理行内的 UTF-8 字节偏移和相对本显示行左边界的横坐标。
     stops: Vec<(usize, f32)>,
@@ -306,6 +327,20 @@ impl Source {
         Some(line.start + line.rows.get(row)?.nearest(x, row + 1 < line.rows.len()))
     }
 
+    pub(super) fn selected_at(&self, selection: std::ops::Range<usize>, x: f32, y: f32) -> bool {
+        let top = y - self.viewport.y - PAD + self.offset;
+        if top < 0. {
+            return false;
+        }
+        let Some((i, part)) = self.row_at((top / HEIGHT).floor() as usize) else {
+            return false;
+        };
+        let x = x - self.viewport.x - self.gutter;
+        self.lines[i]
+            .selection_bounds(part, &selection)
+            .is_some_and(|(a, b)| x >= a && x <= b)
+    }
+
     /// 将窗口坐标转换为原文的 UTF-8 字素边界。越界拖动停在首行或末行。
     pub(super) fn hit(&self, x: f32, y: f32) -> usize {
         let row = ((y - self.viewport.y - PAD + self.offset) / HEIGHT).floor() as usize;
@@ -430,12 +465,7 @@ impl Source {
             }
             let start = line.start + row.start();
             let end = line.start + row.end();
-            if !selection.is_empty() && selection.start <= end && selection.end > start {
-                let a = row.x(selection.start.saturating_sub(line.start));
-                let mut b = row.x(selection.end.saturating_sub(line.start));
-                if selection.end > end && part + 1 == line.rows.len() {
-                    b += 5.0;
-                }
+            if let Some((a, b)) = line.selection_bounds(part, &selection) {
                 frame.rect_clipped(
                     Rect::new(left + a, y + 2.0, b - a, HEIGHT - 4.0),
                     palette.selection,

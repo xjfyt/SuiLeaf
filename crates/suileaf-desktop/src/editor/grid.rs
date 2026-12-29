@@ -352,6 +352,10 @@ fn insert_table(source: &str, selection: Range<usize>, table: &str, header: bool
     Some((selection, insert, caret, anchor))
 }
 
+pub(super) fn at_table(source: &str, parsed: &md::Markdown, head: usize, anchor: usize) -> bool {
+    Grid::at(source, parsed, head, anchor).is_some()
+}
+
 /// 生成一个普通表格命令。None 表示当前位置不支持此操作，宿主可继续普通编辑。
 pub(super) fn apply(
     source: &str,

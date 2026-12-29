@@ -345,6 +345,33 @@ impl Editor {
         self.body.floor_char_boundary(raw.min(self.body.len()))
     }
 
+    /// 右键命中实际高亮时保留原选区，在空白处则只移动插入点。
+    /// 不调用 click，避免切换待办、折叠段落或执行斜杠菜单。
+    pub fn prepare_context(&mut self, x: f32, y: f32) -> bool {
+        if self.composing()
+            || self.has_menu()
+            || !self.layout_valid
+            || !self.area.contains(x, y)
+            || self.on_track(x, y)
+        {
+            return false;
+        }
+        self.suppress_drag = true;
+        self.thumb_grab = None;
+        let range = self.cursor.range();
+        let selected = !range.is_empty()
+            && if self.raw {
+                self.source.selected_at(range, x, y)
+            } else {
+                self.rich.selected_at(range, x, y)
+            };
+        if !selected {
+            self.move_to(self.hit(x, y), false);
+            self.follow = false;
+        }
+        true
+    }
+
     /// 单击定位、双击选词、三击选择当前段。交互控件被命中时不启动拖选。
     pub fn click(&mut self, x: f32, y: f32, shift: bool, count: u8) {
         self.suppress_drag = true;

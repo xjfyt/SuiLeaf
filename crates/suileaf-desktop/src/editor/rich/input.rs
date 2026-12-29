@@ -26,6 +26,20 @@ impl Rich {
         self.doc.session.layout.as_ref().filter(|_| self.valid)
     }
 
+    pub(in crate::editor) fn selected_at(
+        &self,
+        selection: std::ops::Range<usize>,
+        x: f32,
+        y: f32,
+    ) -> bool {
+        self.view().is_some_and(|laid| {
+            let origin = laid.origin_y(self.area.y, self.scroll);
+            laid.mark_rects(selection)
+                .into_iter()
+                .any(|r| at(r, laid.left(), origin).contains(x, y))
+        })
+    }
+
     fn target(&self, x: f32, y: f32) -> Option<&Target> {
         if !self.valid || !self.area.contains(x, y) {
             return None;

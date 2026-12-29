@@ -85,6 +85,14 @@ fn format_plan(rope: &Rope, sel: Selection, name: &str, crlf: bool) -> Option<Ed
 }
 
 impl Editor {
+    pub fn in_table(&self) -> bool {
+        if !self.text().contains('|') {
+            return false;
+        }
+        let (_, _, _, parsed) = self.parsed();
+        grid::at_table(self.text(), &parsed, self.caret(), self.cursor.anchor)
+    }
+
     /// 工具栏与快捷键共用命令。当前上下文不适用时返回 false，不修改正文。
     pub fn command(&mut self, name: &str) -> bool {
         if name == "closeFind" && self.find.is_some() {

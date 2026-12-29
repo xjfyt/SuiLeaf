@@ -422,3 +422,138 @@ fn unavailable_imported_parent_never_reappears_as_a_folder_or_mutates_original_f
     ensure!(n.note["path"] == "读书/原祖先" && n.note["icon"] == "1f331");
     Ok(())
 }
+
+#[test]
+fn editor_context_keeps_undo_and_rejects_hidden_or_composing_content() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    n.enter(&mut ctx, Route::New(None))?;
+    n.event(&mut ctx, Input::Insert("春天".into()))?;
+    let mut renderer =
+        plinth_render::Renderer::offscreen(640., 480., 1., crate::theme::bg(), None, None)
+            .expect("offscreen renderer");
+    n.body = Rect::new(32., 125., 480., 216.);
+    let mut caret = Rect::default();
+    n.event(&mut ctx, Input::Action("editor:selectAll".into()))?;
+    renderer.draw(|frame| caret = n.editor.paint(frame, n.body, true));
+    let point = (caret.x - 3., caret.y + caret.h / 2.);
+    ensure!(matches!(
+        n.context(&mut ctx, point.0, point.1)?,
+        Some(Target::Editor {
+            selected: true,
+            nonempty: true,
+            undo: true,
+            redo: false,
+            ..
+        })
+    ));
+    n.event(&mut ctx, Input::Action("editor:bold".into()))?;
+    ensure!(n.editor.text() == "**春天**" && n.dirty());
+    n.event(&mut ctx, Input::Action("editor:undo".into()))?;
+    ensure!(n.editor.text() == "春天" && n.editor.selection() == "春天");
+    n.event(&mut ctx, Input::Action("save".into()))?;
+    ensure!(matches!(
+        n.context(&mut ctx, 50., 70.)?,
+        Some(Target::Note {
+            saved: true,
+            protected: false,
+            favorite: false
+        })
+    ));
+    n.event(&mut ctx, Input::Preedit("chun".into()))?;
+    ensure!(n.context(&mut ctx, point.0, point.1)?.is_none());
+    ensure!(n.suspend(&mut ctx).is_err());
+    ensure!(n.editor.composing() && n.editor.selection() == "春天");
+    n.event(&mut ctx, Input::Preedit(String::new()))?;
+    n.event(&mut ctx, Input::Action("editor:format".into()))?;
+    ensure!(n.drawer == Drawer::Format);
+    ensure!(n.context(&mut ctx, point.0, point.1)?.is_none());
+    n.event(&mut ctx, Input::Action("close".into()))?;
+    n.event(&mut ctx, Input::Action("delete".into()))?;
+    ensure!(n.drawer == Drawer::Delete);
+    ensure!(ctx.call(json!({"op":"get","id":n.id()}))?["body"] == "春天");
+    n.event(&mut ctx, Input::Action("close".into()))?;
+    n.suspend(&mut ctx)?;
+    ctx.call(
+        json!({"op":"protect","id":n.id(),"rev":n.rev(),"newPassword":Uuid::new_v4().to_string()}),
+    )?;
+    n.resume(&mut ctx)?;
+    ensure!(n.retained_id.is_some() && n.editor.text().is_empty());
+    ensure!(n.context(&mut ctx, point.0, point.1)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn suspend_keeps_form_and_selection_and_resume_rechecks_even_without_sync() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    n.enter(&mut ctx, Route::NewIn("随笔".to_owned()))?;
+    type_in(&mut n, &mut ctx, Input::Preedit("hua".into()))?;
+    ensure!(n.suspend(&mut ctx).is_err());
+    ensure!(ctx.form.composing() && n.id().is_empty());
+    type_in(&mut n, &mut ctx, Input::Insert("花期".into()))?;
+    n.suspend(&mut ctx)?;
+    n.resume(&mut ctx)?;
+    ensure!(n.editing_title && ctx.focused("noteTitle") && ctx.field("noteTitle") == "花期");
+    let id = n.id().to_owned();
+    ensure!(!id.is_empty());
+    enter(&mut n, &mut ctx)?;
+    type_in(&mut n, &mut ctx, Input::Insert("桃花开了".into()))?;
+    n.event(&mut ctx, Input::Action("editor:selectAll".into()))?;
+    n.suspend(&mut ctx)?;
+    ensure!(ctx.call(json!({"op":"get","id":id}))?["body"] == "桃花开了");
+    n.resume(&mut ctx)?;
+    ensure!(n.editor.selection() == "桃花开了" && n.editor.can_undo());
+    n.suspend(&mut ctx)?;
+    ctx.call(json!({"op":"save","kind":"note","id":id,"rev":n.rev(),"data":{"body":"远端版本"}}))?;
+    n.resume(&mut ctx)?;
+    ensure!(n.editor.text() == "远端版本" && n.editor.selection().is_empty());
+    n.suspend(&mut ctx)?;
+    ctx.call(json!({"op":"delete","id":id,"rev":n.rev()}))?;
+    n.resume(&mut ctx)?;
+    ensure!(n.editor.text().is_empty() && ctx.open_note_id.is_none());
+    ensure!(ctx.next.take() == Some(Route::Library));
+    Ok(())
+}
+
+#[test]
+fn overlay_preserves_manual_scroll_away_from_the_caret() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    n.enter(&mut ctx, Route::New(None))?;
+    n.event(&mut ctx, Input::Insert("合成的一段文字\n\n".repeat(80)))?;
+    n.editor.jump(0);
+    let mut renderer =
+        plinth_render::Renderer::offscreen(640., 480., 1., crate::theme::bg(), None, None)
+            .expect("offscreen renderer");
+    let body = Rect::new(16., 88., 540., 240.);
+    let mut paint = |n: &mut Notes| {
+        let mut y = 0.;
+        renderer.draw(|frame| y = n.editor.paint(frame, body, true).y);
+        y
+    };
+    let start = paint(&mut n);
+    n.editor.scroll(145.);
+    let scrolled = paint(&mut n);
+    ensure!(scrolled < start - 100.);
+    n.suspend(&mut ctx)?;
+    n.blur();
+    n.resume(&mut ctx)?;
+    ensure!((paint(&mut n) - scrolled).abs() < 1.);
+    Ok(())
+}
+
+#[test]
+fn overlay_rechecks_references_while_preserving_search_input() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    let target =
+        ctx.call(json!({"op":"save","kind":"note","data":{"title":"示例目标","body":"内容"}}))?;
+    n.enter(&mut ctx, Route::New(None))?;
+    n.event(&mut ctx, Input::Insert("引用方".into()))?;
+    n.event(&mut ctx, Input::Action("editor:reference".into()))?;
+    type_in(&mut n, &mut ctx, Input::Insert("示例".into()))?;
+    ensure!(n.items.len() == 1 && n.items[0]["id"] == target["id"]);
+    n.suspend(&mut ctx)?;
+    ctx.call(json!({"op":"protect","id":target["id"],"rev":target["rev"],"newPassword":Uuid::new_v4().to_string()}))?;
+    n.resume(&mut ctx)?;
+    ensure!(ctx.focused("refQuery") && ctx.field("refQuery") == "示例");
+    ensure!(n.items.is_empty() && n.reference_options.is_empty());
+    Ok(())
+}

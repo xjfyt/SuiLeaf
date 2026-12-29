@@ -10,7 +10,7 @@ mod session;
 mod tests;
 mod view;
 
-use crate::{editor::Editor, ui::*};
+use crate::{context_menu::Target, editor::Editor, ui::*};
 use chrono::{Local, NaiveDate};
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -129,8 +129,11 @@ impl Panel for Notes {
 
     fn blur(&mut self) {
         self.dragging = false;
-        self.composing = false;
-        self.editor.preedit("");
+        // 调用 preedit 会请求下一帧跟随光标。未组词时保持手动滚动的阅读位置。
+        if self.composing || self.editor.composing() {
+            self.composing = false;
+            self.editor.preedit("");
+        }
     }
 
     fn enter(&mut self, ctx: &mut Ctx, route: Route) -> Result<()> {
@@ -141,12 +144,48 @@ impl Panel for Notes {
         self.refresh_parents(ctx);
     }
 
-    fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
+    fn context(&mut self, ctx: &mut Ctx, x: f32, y: f32) -> Result<Option<Target>> {
+        if self.pending.is_some()
+            || self.retained_id.is_some()
+            || !self.note.is_object()
+            || self.drawer != Drawer::None
+            || self.editor.has_menu()
+            || self.composing
+            || self.editor.composing()
+            || ctx.form.composing()
+            || ctx.busy()
+            || ctx.status["unlocked"] != true
+        {
+            return Ok(None);
+        }
+        self.dragging = false;
+        self.last_click = None;
+        if !self.body.contains(x, y) {
+            return Ok(Some(Target::Note {
+                saved: !self.id().is_empty(),
+                protected: self.locked(),
+                favorite: self.note["favorite"] == true,
+            }));
+        }
+        if !self.editor.prepare_context(x, y) {
+            return Ok(None);
+        }
+        Ok(Some(Target::Editor {
+            selected: !self.editor.selection().is_empty(),
+            nonempty: !self.editor.text().is_empty(),
+            source: self.editor.is_source(),
+            in_table: self.editor.in_table(),
+            undo: self.editor.can_undo(),
+            redo: self.editor.can_redo(),
+        }))
+    }
+
+    fn suspend(&mut self, ctx: &mut Ctx) -> Result<()> {
         if self.pending.is_some() {
             bail!("请等待当前操作结束");
         }
-        if self.editing_title {
-            self.finish_title(ctx, true)?;
+        if self.composing || self.editor.composing() || ctx.form.composing() {
+            bail!("请先完成输入法组词");
         }
         if matches!(self.drawer, Drawer::Protect | Drawer::ProtectCopy)
             && self.dirty()
@@ -154,10 +193,34 @@ impl Panel for Notes {
         {
             bail!("请先完成加锁，或关闭密码面板并保留普通笔记");
         }
-        if self.drawer == Drawer::Details && self.details_changed(ctx) {
-            self.apply_details(ctx)?;
+        self.dragging = false;
+        self.last_click = None;
+        // 弹出搜索或设置时仍保留原输入框、选区和滚动位置。确认保存后才允许切换。
+        if self.editing_title {
+            let title = Zeroizing::new(ctx.field("noteTitle").to_owned());
+            self.rename(ctx, &title)?;
         }
-        self.save(ctx, false)?;
+        if self.drawer == Drawer::Details && self.details_changed(ctx) {
+            self.stage_details(ctx)?;
+        }
+        self.save(ctx, false)
+    }
+
+    fn resume(&mut self, ctx: &mut Ctx) -> Result<()> {
+        // 弹层可能改动回收站或处理冲突，即使 lastSync 不变也要复核。
+        if !self.id().is_empty() && !self.dirty() {
+            self.refresh_clean(ctx)?;
+        }
+        self.refresh_parents(ctx);
+        self.refresh_drawer(ctx)
+    }
+
+    fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
+        // 已结束的页面只保留提交过的内容，不将候选文本写入库。
+        if self.composing || self.editor.composing() {
+            self.blur();
+        }
+        self.suspend(ctx)?;
         ctx.clear_fields();
         // 桌面会话在 leave 后收走新创建的 ID，以便从设置等页面返回这篇笔记。
         *self = Self::default();
