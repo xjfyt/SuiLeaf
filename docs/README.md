@@ -18,6 +18,6 @@
 
 - [文档与提交规范](00-doc-rules.md) · [编码规范](05-maintenance/01-coding-standards.md) · [开发指引](../AGENTS.md)
 - [架构与数据流](01-overview/01-architecture.md) · [界面与交互](01-overview/02-interface.md) · [加密存储](04-modules/01-storage.md) · [跨设备同步](04-modules/04-sync.md)
-- [服务命令](10-developer-api/01-commands.md) · [原生桥接](10-developer-api/02-native-bridge.md)
+- [服务命令](10-developer-api/01-commands.md) · [原生桥接](10-developer-api/02-native-bridge.md) · [本机命令行与外部助手](10-developer-api/03-cli.md) · [Skill](../skills/suileaf/SKILL.md)
 - [桌面宿主](11-hosts/01-desktop/01-overview.md) · [iOS 宿主](11-hosts/02-ios/01-overview.md) · [Android 宿主](11-hosts/03-android/01-overview.md)
 - [五端验收](05-maintenance/02-acceptance.md) · [性能基准](05-maintenance/03-performance.md) · [构建打包](06-build/00-overview.md) · [来源与许可](07-inspired/01-sources.md) · [立项范围](09-archive/2026-12-29-scope.md)
