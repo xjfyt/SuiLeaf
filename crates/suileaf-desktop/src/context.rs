@@ -14,6 +14,8 @@ use crate::form::Form;
 use crate::ui::{Input, Rect, Route};
 
 pub struct IconRequest {
+    // 隐式笔记本和未保存的文档都没有 id。显式携带目录，避免将图标写到当前草稿。
+    pub notebook: Option<String>,
     pub id: String,
     pub rev: String,
     pub icon: String,
@@ -99,6 +101,20 @@ impl Ctx {
         self.redraw();
     }
 
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    // 搜索使用独立的只读回执，输入和关闭无需等待。写入操作仍使用 start。
+    pub(crate) fn quick_find(
+        &self,
+        vault: &str,
+        query: &str,
+        scope: &str,
+    ) -> Result<Receiver<Result<Value>>> {
+        self.request(json!({"op":"quickFind","vaultId":vault,"query":query,"scope":scope}))
+    }
+
     fn request(&self, request: Value) -> Result<Receiver<Result<Value>>> {
         ensure!(!self.busy(), "请等待当前任务结束");
         let (tx, rx) = mpsc::channel();
@@ -121,6 +137,7 @@ impl Ctx {
                     | "sync"
                     | "createNotebook"
                     | "renameNotebook"
+                    | "setNotebookIcon"
                     | "csvImport"
             )
         );
@@ -204,9 +221,28 @@ impl Ctx {
 
     pub fn pick_icon(&mut self, id: &str, rev: &str, icon: &str, anchor: Rect) {
         self.icon_request = Some(IconRequest {
+            notebook: None,
             id: id.to_owned(),
             rev: rev.to_owned(),
             icon: icon.to_owned(),
+            anchor,
+        });
+        self.redraw();
+    }
+
+    pub fn pick_notebook_icon(
+        &mut self,
+        path: String,
+        id: String,
+        rev: String,
+        icon: String,
+        anchor: Rect,
+    ) {
+        self.icon_request = Some(IconRequest {
+            notebook: Some(path),
+            id,
+            rev,
+            icon,
             anchor,
         });
         self.redraw();

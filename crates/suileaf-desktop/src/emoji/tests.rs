@@ -9,12 +9,16 @@ fn catalog_shares_complete_graphemes_and_multilingual_search_terms() {
     let mut unique = HashSet::new();
     let source = include_str!("../../../../assets/emoji.tsv");
     assert_eq!(source.lines().count(), CATALOG.len());
-    assert!(CATALOG.len() >= 400);
+    assert!(CATALOG.len() >= 1_500);
     for entry in CATALOG.iter() {
         assert!(GROUPS.contains(&entry.group));
         assert!(unique.insert(entry.icon));
         assert_eq!(entry.icon.graphemes(true).count(), 1);
         assert_eq!(first_icon(entry.icon), entry.icon);
+        assert_eq!(
+            suileaf_core::siyuan_emoji(entry.icon).as_deref(),
+            Some(entry.icon)
+        );
         assert!(!entry.words.trim().is_empty());
         assert!(!entry.words.contains('\t'));
     }
@@ -36,6 +40,14 @@ fn fresh() -> Result<(tempfile::TempDir, Ctx)> {
     ctx.call(json!({"op":"create","password":uuid::Uuid::new_v4().to_string()}))?;
     ctx.refresh(false)?;
     Ok((temp, ctx))
+}
+
+impl Picker {
+    fn open(&mut self, ctx: &mut Ctx, id: &str, rev: &str, icon: &str, anchor: Rect) -> Result<()> {
+        ctx.pick_icon(id, rev, icon, anchor);
+        let target = ctx.icon_request.take().context("缺少图标请求")?;
+        self.open_request(ctx, target)
+    }
 }
 
 fn at() -> Rect {
@@ -225,5 +237,72 @@ fn macos_emoji_are_drawn_in_color_at_sidebar_and_picker_sizes() -> Result<()> {
             .count();
         assert!(red > 12, "彩色表情未绘制");
     }
+    Ok(())
+}
+
+#[test]
+fn notebook_icons_bind_to_the_original_revision_and_leave_the_editor_untouched() -> Result<()> {
+    let (_temp, mut ctx) = fresh()?;
+    let book = ctx.call(json!({"op":"createNotebook","path":"阅读"}))?;
+    let id = book["id"].as_str().context("笔记本无标识")?;
+    let note = ctx.call(json!({"op":"save","kind":"note","data":{
+        "title":"第一章","path":"阅读","icon":"📌","body":"待读"
+    }}))?;
+    ctx.open_note_id = note["id"].as_str().map(String::from);
+    ctx.set("noteTitle", "未保存的标题");
+    ctx.focus("noteTitle");
+    let mut picker = Picker::default();
+    let request = |item: &Value| IconRequest {
+        notebook: Some("阅读".into()),
+        id: id.to_owned(),
+        rev: item["rev"].as_str().unwrap().into(),
+        icon: item["icon"].as_str().unwrap_or_default().into(),
+        anchor: at(),
+    };
+    picker.open_request(&mut ctx, request(&book))?;
+    render(&mut ctx, &mut picker)?;
+    ctx.sidebar_dirty = false;
+    let changed = picker.event(&mut ctx, Input::Action("emoji.pick:0".into()))?;
+    assert!(changed.is_none() && ctx.sidebar_dirty && ctx.focused("noteTitle"));
+    let books = ctx.call(json!({"op":"notebooks"}))?;
+    assert_eq!(books[0]["icon"], CATALOG[0].icon);
+    assert!(picker.open_request(&mut ctx, request(&book)).is_err());
+    picker.open_request(&mut ctx, request(&books[0]))?;
+    render(&mut ctx, &mut picker)?;
+    let later = ctx.call(json!({
+        "op":"setNotebookIcon","path":"阅读","rev":books[0]["rev"],"icon":"📚"
+    }))?;
+    assert!(
+        picker
+            .event(&mut ctx, Input::Action("emoji.default".into()))
+            .is_err()
+    );
+    assert_eq!(ctx.call(json!({"op":"notebooks"}))?[0]["icon"], "📚");
+    picker.open_request(&mut ctx, request(&later))?;
+    render(&mut ctx, &mut picker)?;
+    assert!(
+        picker
+            .event(&mut ctx, Input::Action("emoji.default".into()))?
+            .is_none()
+    );
+    assert!(ctx.call(json!({"op":"notebooks"}))?[0]["icon"].is_null());
+    assert_eq!(ctx.call(json!({"op":"get","id":note["id"]}))?, note);
+    assert_eq!(ctx.field("noteTitle"), "未保存的标题");
+    assert!(ctx.focused("noteTitle"));
+    Ok(())
+}
+
+#[test]
+fn reopening_a_long_category_brings_the_selected_icon_into_view() -> Result<()> {
+    let (_temp, mut ctx) = fresh()?;
+    let mut picker = Picker::default();
+    let last = CATALOG.len() - 1;
+    picker.open(&mut ctx, "", "", CATALOG[last].icon, at())?;
+    let frame = render(&mut ctx, &mut picker)?;
+    assert!(frame.hits.rect_of(&format!("emoji.pick:{last}")).is_some());
+    assert!(frame.hits.rect_of(&"emoji.prev".to_string()).is_some());
+    assert!(frame.hits.rect_of(&"emoji.next".to_string()).is_none());
+    let person = results(0, "👩");
+    assert_eq!(CATALOG[person[0]].icon, "👩");
     Ok(())
 }

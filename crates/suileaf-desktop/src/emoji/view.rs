@@ -29,7 +29,7 @@ impl Menu {
         ui.surface.reset_hits();
         ui.hit(area, "emoji.dismiss");
         let paging = self.last_row() > 0;
-        let panel = bounds(area, self.anchor, paging);
+        let panel = bounds(area, self.target.anchor, paging);
         ui.hit(panel, "emoji.panel");
         // 不让底下的文档文字透过图标之间的空白。
         ui.fill(panel.inset(1., 1.), theme::card(), 19.);
@@ -91,7 +91,7 @@ impl Menu {
             );
             let entry = &CATALOG[index];
             let hover = ui.hover(cell);
-            let selected = self.selected == Some(entry.icon);
+            let selected = self.target.icon == entry.icon;
             ui.hit(cell, &format!("emoji.pick:{index}"));
             if selected || hover {
                 let face = cell.inset(1., 1.);

@@ -97,7 +97,7 @@ impl SidebarTree {
     }
 }
 
-fn row_at(r: Rect, line: usize) -> Rect {
+pub(super) fn row_at(r: Rect, line: usize) -> Rect {
     Rect::new(
         r.x + 9.,
         r.y + line as f32 * STEP + 1.,
@@ -241,7 +241,7 @@ fn item(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, index: usize, active: bool, cur
         }
         disclosure(ui, arrow.inset(1.5, 5.), row.collapsed);
     }
-    if note && editable(row) {
+    if can_pick_icon(row) {
         let hit = glyph.inset(-2., -3.);
         ui.hit(hit, &format!("tree.icon:{index}"));
         if ui.hover(hit) {
@@ -293,17 +293,13 @@ fn icon(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, active: bool) {
     };
     let name = if row.locked {
         "lock"
-    } else if matches!(row.kind, Kind::Folder) {
-        "folder"
-    } else if matches!(row.kind, Kind::Table) {
-        if row.id == "ledger" {
-            "wallet"
-        } else {
-            "table"
-        }
     } else if !row.icon.trim().is_empty() {
         crate::emoji::paint(ui, r, &row.icon);
         return;
+    } else if matches!(row.kind, Kind::Folder) {
+        "folder"
+    } else if matches!(row.kind, Kind::Table) {
+        "table"
     } else if row.favorite {
         ui.icon(r.inset(1., 1.), "star-fill", theme::gold());
         return;
@@ -365,6 +361,55 @@ mod tests {
         tree.action(&mut ctx, "tree.fold:1")?;
         assert!(!tree.rows.iter().any(|r| r.id == "month"));
         assert!(ctx.next.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn folder_icon_click_does_not_toggle_and_rename_remains_separate() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(dir.path().join("vault"))?;
+        let mut tree = SidebarTree {
+            model: Model::build(
+                &json!([]),
+                &json!([]),
+                &json!([{"id":"book", "rev":"v1", "path":"笔记", "icon":"📌"}]),
+            )?,
+            ..SidebarTree::default()
+        };
+        tree.rebuild();
+        let area = Rect::new(8., 8., 206., 160.);
+        let row = row_at(area, 1);
+        let icon = icon_rect(row, 0);
+        let cy = row.y + row.h * 0.5;
+        let mut surface = Surface {
+            pointer: Some((icon.x + 10., cy)),
+            ..Surface::default()
+        };
+        let mut renderer =
+            plinth_render::Renderer::offscreen(224., 182., 1., theme::panel(), None, None)
+                .map_err(|e| anyhow!(e))?;
+        assert!(renderer.draw(|f| {
+            let mut ui = Ui {
+                ctx: &mut ctx,
+                f,
+                surface: &mut surface,
+            };
+            tree.draw(&mut ui, area, &Route::Today);
+        }));
+        for (x, command) in [
+            (icon.x - 10., "tree.open:1"),
+            (icon.x + 10., "tree.icon:1"),
+            (icon.right() + 14., "tree.open:1"),
+            (button(row, 1).x + 12., "tree.rename:1"),
+            (button(row, 0).x + 12., "tree.new:1"),
+        ] {
+            assert_eq!(surface.hits.at(x, cy).map(String::as_str), Some(command));
+        }
+        tree.action(&mut ctx, "tree.icon:1")?;
+        let request = ctx.icon_request.take().context("笔记本图标请求缺失")?;
+        assert_eq!(request.notebook.as_deref(), Some("笔记"));
+        assert_eq!(request.icon, "📌");
+        assert!(ctx.next.is_none() && !tree.rows[1].collapsed);
         Ok(())
     }
 

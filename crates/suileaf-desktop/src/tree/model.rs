@@ -84,7 +84,6 @@ impl Row {
         row.favorite = raw["favorite"] == true;
         row.label = if kind == Kind::Table {
             match row.title.trim() {
-                "" if id == "ledger" => "收支流水".to_owned(),
                 "" => "无标题表格".to_owned(),
                 title => line(title, 100),
             }
@@ -318,6 +317,7 @@ impl Index {
         );
         row.id = id.to_owned();
         row.rev = rev.to_owned();
+        row.icon = line(field(raw, "icon"), 1);
         Ok(())
     }
 
@@ -425,17 +425,13 @@ impl Model {
         model.notes(notes, &mut index)?;
         let mut sheets = Vec::new();
         for raw in records(tables)? {
-            if raw["kind"].as_str().is_some_and(|k| k != "table") {
+            // 旧版快照可能列出内置收支组件。普通表格保留原位置，收支只从文中打开。
+            if raw["id"] == "ledger" || raw["kind"].as_str().is_some_and(|k| k != "table") {
                 continue;
             }
             sheets.push(Row::document(raw, Kind::Table)?);
         }
-        sheets.sort_unstable_by(|a, b| {
-            (a.id != "ledger")
-                .cmp(&(b.id != "ledger"))
-                .then(a.label.cmp(&b.label))
-                .then(a.id.cmp(&b.id))
-        });
+        sheets.sort_unstable_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
         for sheet in sheets {
             index.add(sheet)?;
         }
@@ -567,7 +563,7 @@ mod tests {
         );
         assert_eq!(visible.iter().filter(|r| r.id == "prices").count(), 1);
         assert!(visible.iter().any(|r| r.id == "loose" && r.depth == 0));
-        assert!(visible.iter().any(|r| r.id == "ledger" && r.depth == 0));
+        assert!(!visible.iter().any(|r| r.id == "ledger"));
         let closed = rows(&model, &["notebooks", "recent"]);
         assert!(closed.iter().all(|r| r.kind == Kind::Header));
         Ok(())
@@ -652,7 +648,7 @@ mod tests {
         assert!(all.iter().any(|r| r.favorite && r.id == "five"));
         assert_eq!(
             all.iter().find(|r| r.kind == Kind::Table).unwrap().id,
-            "ledger"
+            "rates"
         );
         Ok(())
     }
@@ -662,10 +658,10 @@ mod tests {
         let sheets = json!([{"id":"ledger","kind":"table","favorite":true}]);
         let empty = Model::build(&json!([]), &sheets, &json!([]))?;
         let visible = rows(&empty, &[]);
-        assert_eq!(visible.len(), 2);
+        assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].key, "notebooks");
-        assert_eq!(visible[0].count, 1);
-        assert!(visible[1].kind == Kind::Table && visible[1].id == "ledger");
+        assert_eq!(visible[0].count, 0);
+        let sheets = json!([{"id":"ledger","kind":"table"},{"id":"monthly","kind":"table","title":"收支流水"}]);
         for n in 1usize..=4 {
             let notes = Value::Array((0..n).map(|i| json!({
                 "id": i.to_string(), "title": "一篇", "favorite": i == 0, "locked": i == 3
@@ -676,7 +672,12 @@ mod tests {
             assert_eq!(visible[0].key, "notebooks");
             assert_eq!(visible[0].count, n + 1);
             assert_eq!(visible.iter().filter(|r| r.kind == Kind::Note).count(), n);
-            assert_eq!(visible.iter().filter(|r| r.id == "ledger").count(), 1);
+            assert!(!visible.iter().any(|r| r.id == "ledger"));
+            assert!(
+                visible
+                    .iter()
+                    .any(|r| r.id == "monthly" && r.label == "收支流水")
+            );
             assert_eq!(rows(&model, &["notebooks"]).len(), 1);
         }
         Ok(())
@@ -691,11 +692,11 @@ mod tests {
         )?;
         for collapsed in [&[][..], &["recent"][..]] {
             let visible = rows(&model, collapsed);
-            for id in ["1", "2", "3", "4", "5", "ledger", "log"] {
+            for id in ["1", "2", "3", "4", "5", "log"] {
                 assert_eq!(visible.iter().filter(|r| r.id == id).count(), 1);
             }
             let root = visible.iter().find(|r| r.key == "notebooks").unwrap();
-            assert_eq!(root.count, if collapsed.is_empty() { 3 } else { 7 });
+            assert_eq!(root.count, if collapsed.is_empty() { 2 } else { 6 });
             assert!(
                 visible
                     .iter()

@@ -1,4 +1,4 @@
-//! 文档图标浮层。只保存所选 Unicode 字素，图形由各设备的系统字体提供。
+//! 文档与笔记本图标浮层。只保存所选 Unicode 字素，图形由各设备的系统字体提供。
 //! 编辑中的文档交还编辑器修改，其他文档须重新加载并核对修订后才能保存。
 
 #[cfg(test)]
@@ -11,6 +11,7 @@ use anyhow::ensure;
 use unicode_segmentation::UnicodeSegmentation;
 use winit::keyboard::{Key, NamedKey};
 
+use crate::context::IconRequest;
 use crate::ui::*;
 
 const QUERY: &str = "emoji.query";
@@ -51,7 +52,7 @@ fn results(group: usize, query: &str) -> Vec<usize> {
         return vec![];
     }
     let query = query.to_ascii_lowercase();
-    CATALOG
+    let mut matches: Vec<_> = CATALOG
         .iter()
         .enumerate()
         .filter(|(_, entry)| {
@@ -65,7 +66,14 @@ fn results(group: usize, query: &str) -> Vec<usize> {
             })
         })
         .map(|(index, _)| index)
-        .collect()
+        .collect();
+    // 例如粘贴单人图标时，优先匹配本身，再列出含该字符的职业或家庭组合。
+    if !query.is_ascii()
+        && let Some(at) = matches.iter().position(|&i| CATALOG[i].icon == query)
+    {
+        matches[..=at].rotate_right(1);
+    }
+    matches
 }
 
 /// 旧笔记的图标可能包含多字或超长组合字符。只将首个短字素交给字体后端。
@@ -95,12 +103,9 @@ pub struct Picker(Option<Menu>);
 
 struct Menu {
     vault: String,
-    id: String,
-    rev: String,
-    current: bool,
-    selected: Option<&'static str>,
+    origin_note: Option<String>,
+    target: IconRequest,
     prior_focus: String,
-    anchor: Rect,
     group: usize,
     matches: Vec<usize>,
     row: usize,
@@ -113,47 +118,50 @@ impl Picker {
         self.0.is_some()
     }
 
-    /// 只接受当前库内的可编辑文档。空标识和空修订仅用于编辑器中的新草稿。
-    pub fn open(
-        &mut self,
-        ctx: &mut Ctx,
-        id: &str,
-        rev: &str,
-        icon: &str,
-        anchor: Rect,
-    ) -> Result<()> {
+    /// 显式笔记本与已保存的文档打开时复核修订。由路径推断的目录直到选择图标才创建记录。
+    pub fn open_request(&mut self, ctx: &mut Ctx, target: IconRequest) -> Result<()> {
         self.cancel(ctx);
         ensure!(
             !ctx.busy() && ctx.status["unlocked"] == true,
             "请先解锁笔记库"
         );
-        ensure!(id.is_empty() == rev.is_empty(), "文档已变化，请重新选择");
+        ensure!(
+            target.id.is_empty() == target.rev.is_empty(),
+            "条目已变化，请重新选择"
+        );
+        if let Some(path) = &target.notebook {
+            ensure!(!path.is_empty(), "笔记本路径无效");
+        } else {
+            ensure!(
+                ctx.open_note_id.is_none() || !target.id.is_empty(),
+                "当前文档已切换"
+            );
+        }
         let vault = ctx.status["vaultId"].as_str().context("缺少笔记库标识")?;
-        let current = ctx.open_note_id.as_deref().unwrap_or_default() == id;
-        ensure!(current || !id.is_empty(), "当前文档已切换");
+        // 已选择的图标可能在几百项之后。再次点开时直接定位对应分类和行。
+        let selected = CATALOG.iter().position(|entry| entry.icon == target.icon);
+        let group = selected
+            .and_then(|i| GROUPS.iter().position(|&name| name == CATALOG[i].group))
+            .unwrap_or_default();
+        let matches = results(group, "");
+        let row = selected
+            .and_then(|i| matches.iter().position(|&entry| entry == i))
+            .map(|at| (at / COLUMNS).saturating_sub(1))
+            .unwrap_or_default()
+            .min(matches.len().div_ceil(COLUMNS).saturating_sub(ROWS));
         let menu = Menu {
             vault: vault.to_owned(),
-            id: id.to_owned(),
-            rev: rev.to_owned(),
-            current,
-            selected: if icon.is_empty() {
-                Some("")
-            } else {
-                CATALOG
-                    .iter()
-                    .find(|item| item.icon == icon)
-                    .map(|item| item.icon)
-            },
+            origin_note: ctx.open_note_id.clone(),
+            target,
             prior_focus: ctx.form.active_id().to_owned(),
-            anchor,
-            group: 0,
-            matches: results(0, ""),
-            row: 0,
+            group,
+            matches,
+            row,
             residual: 0.,
             drawn: false,
         };
-        if !id.is_empty() {
-            menu.check(&ctx.call(json!({"op":"metadata","id":id}))?)?;
+        if !menu.target.id.is_empty() {
+            menu.check(&ctx.call(json!({"op":"metadata","id":menu.target.id}))?)?;
         }
         ctx.set(QUERY, "");
         ctx.focus(QUERY);
@@ -211,7 +219,7 @@ impl Picker {
             _ => None,
         };
         let Some(icon) = choice else { return Ok(None) };
-        let changed = Some(icon) != menu.selected;
+        let changed = icon != menu.target.icon;
         let result = if changed {
             menu.commit(ctx, icon)
         } else {
@@ -237,39 +245,65 @@ impl Menu {
     fn active(&self, ctx: &Ctx) -> bool {
         ctx.status["unlocked"] == true
             && ctx.status["vaultId"] == self.vault
-            && self.current == (ctx.open_note_id.as_deref().unwrap_or_default() == self.id)
+            && ctx.open_note_id == self.origin_note
+    }
+
+    fn current_document(&self) -> bool {
+        self.target.notebook.is_none()
+            && self.origin_note.as_deref().unwrap_or_default() == self.target.id
     }
 
     fn check(&self, item: &Value) -> Result<()> {
+        let kind = if self.target.notebook.is_some() {
+            "notebook"
+        } else {
+            "note"
+        };
         ensure!(
-            item["id"] == self.id
-                && item["kind"] == "note"
-                && item["rev"] == self.rev
+            item["id"] == self.target.id
+                && item["kind"] == kind
+                && item["rev"] == self.target.rev
                 && item["deleted"] == false
                 && item["conflict"] != true
-                && (item["locked"] == false || (self.current && item["locked"] == true)),
-            "文档版本或访问权限已变化，请重新打开后再更换图标"
+                && (item["locked"] == false || (self.current_document() && item["locked"] == true)),
+            "条目版本或访问权限已变化，请重新打开后再更换图标"
         );
         Ok(())
     }
 
     fn commit(&self, ctx: &mut Ctx, icon: &str) -> Result<Option<String>> {
-        if self.current {
+        let target = &self.target;
+        if let Some(path) = &target.notebook {
+            let saved = ctx.call(json!({
+                "op":"setNotebookIcon", "vaultId":self.vault, "path":path,
+                "rev":(!target.rev.is_empty()).then_some(&target.rev),
+                "icon":(!icon.is_empty()).then_some(icon)
+            }))?;
+            ensure!(
+                saved["kind"] == "notebook"
+                    && saved["path"] == *path
+                    && (target.id.is_empty() || saved["id"] == target.id)
+                    && saved["icon"].as_str().unwrap_or_default() == icon,
+                "未能确认图标，请刷新笔记树"
+            );
+            return Ok(None);
+        }
+        if self.current_document() {
             // 当前篇可有尚未保存的编辑或独立密码。仅编辑器拥有草稿及相应授权。
-            if !self.id.is_empty() {
-                self.check(&ctx.call(json!({"op":"metadata","id":self.id}))?)?;
+            if !target.id.is_empty() {
+                self.check(&ctx.call(json!({"op":"metadata","id":target.id}))?)?;
             }
             return Ok(Some(icon.to_owned()));
         }
-        let mut current = ctx.call(json!({"op":"get","id":self.id}))?;
+        let mut current = ctx.call(json!({"op":"get","id":target.id}))?;
         self.check(&current)?;
         // 核心 save 会剥离系统字段，保留正文、父级及其他未在侧栏展示的元数据。
         current["icon"] = json!(icon);
         let saved = ctx.call(json!({
-            "op":"save","kind":"note","id":self.id,"rev":self.rev,"data":current
+            "op":"save","kind":"note","id":target.id,"rev":target.rev,"data":current
         }))?;
         ensure!(
-            saved["id"] == self.id && saved["icon"] == icon,
+            saved["id"] == target.id && saved["icon"] == icon,
             "未能确认图标，请刷新笔记树"
         );
         Ok(None)

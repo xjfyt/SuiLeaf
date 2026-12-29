@@ -1,6 +1,7 @@
 //! 主窗口的笔记树。列表只取轻量快照，新建子文档或确认改名时核对原始修订。
 //! 侧栏借用单行输入组件，切换焦点或退出编辑均不清空正文页面的表单。
 
+mod menu;
 mod model;
 mod view;
 
@@ -304,12 +305,17 @@ impl SidebarTree {
                             path: row.path,
                         });
                     }
-                    "tree.icon" if row.kind == Kind::Note && editable(&row) => {
+                    "tree.icon" if can_pick_icon(&row) => {
                         if let Some(anchor) = self.icon_anchor(at) {
                             self.cancel(ctx);
-                            ctx.pick_icon(&row.id, &row.rev, &row.icon, anchor);
+                            if row.kind == Kind::Folder {
+                                ctx.pick_notebook_icon(row.path, row.id, row.rev, row.icon, anchor);
+                            } else {
+                                ctx.pick_icon(&row.id, &row.rev, &row.icon, anchor);
+                            }
                         }
                     }
+                    "tree.copy" | "tree.path" => self.copy_label(ctx, &row, action)?,
                     "tree.fold"
                         if row.kind == Kind::Note && row.count > 0 && !row.key.is_empty() =>
                     {
@@ -427,6 +433,14 @@ impl Edit {
         } else {
             rows.iter().position(same)
         }
+    }
+}
+
+fn can_pick_icon(row: &Row) -> bool {
+    match row.kind {
+        Kind::Folder => !row.path.is_empty() && !row.locked,
+        Kind::Note => editable(row),
+        _ => false,
     }
 }
 

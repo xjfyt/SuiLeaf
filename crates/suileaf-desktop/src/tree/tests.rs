@@ -101,7 +101,7 @@ fn stale_deleted_and_protected_rows_cannot_be_renamed() -> Result<()> {
 
 #[test]
 fn tree_scroll_accumulates_trackpad_deltas_and_stops_at_ends() -> Result<()> {
-    let model = Model::build(&json!([]), &json!([{"id":"ledger"}]), &json!([]))?;
+    let model = Model::build(&json!([]), &json!([{"id":"monthly"}]), &json!([]))?;
     let mut tree = SidebarTree {
         capacity: 1,
         model,
@@ -247,5 +247,54 @@ fn notebook_input_preserves_header_and_rename_replaces_the_selected_title() -> R
     assert_eq!(ctx.field(FIELD), "随笔");
     tree.cancel(&mut ctx);
     assert_eq!(tree.rows[1].title, "阅读");
+    Ok(())
+}
+
+#[test]
+fn implied_notebook_picker_persists_only_on_selection_and_never_edits_a_draft() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ctx = Ctx::new(temp.path().join("vault"))?;
+    ctx.status = ctx.call(json!({"op":"openLocal"}))?;
+    let note = ctx.call(json!({"op":"save","kind":"note","data":{
+        "title":"春","path":"生活/鲜花","body":"合成记录"
+    }}))?;
+    ctx.set("noteTitle", "空白草稿");
+    ctx.focus("noteTitle");
+    let mut tree = SidebarTree::default();
+    tree.refresh(&mut ctx)?;
+    tree.area = Rect::new(8., 85., 206., 340.);
+    tree.capacity = 10;
+    let at = tree.visible_row("path:生活")?;
+    assert!(tree.rows[at].id.is_empty());
+    let command = format!("tree.icon:{at}");
+    tree.drawn = true;
+    let mut picker = crate::emoji::Picker::default();
+    tree.action(&mut ctx, &command)?;
+    let request = ctx.icon_request.take().context("笔记本未请求图标")?;
+    assert_eq!(request.notebook.as_deref(), Some("生活"));
+    assert!(request.id.is_empty() && request.rev.is_empty());
+    assert!(tree.area.contains(request.anchor.x, request.anchor.y));
+    picker.open_request(&mut ctx, request)?;
+    picker.cancel(&mut ctx);
+    assert!(ctx.focused("noteTitle"));
+    assert_eq!(ctx.call(json!({"op":"notebooks"}))?, json!([]));
+    tree.action(&mut ctx, &command)?;
+    let request = ctx.icon_request.take().context("笔记本未请求图标")?;
+    picker.open_request(&mut ctx, request)?;
+    ctx.set("emoji.query", "📌");
+    picker.event(&mut ctx, Input::Change("emoji.query".into()))?;
+    assert!(
+        picker
+            .event(&mut ctx, Input::Submit("emoji.query".into()))?
+            .is_none()
+    );
+    assert!(ctx.sidebar_dirty);
+    tree.refresh(&mut ctx)?;
+    let row = &tree.rows[tree.visible_row("path:生活")?];
+    assert_eq!(row.icon, "📌");
+    assert!(editable(row));
+    assert!(ctx.focused("noteTitle"));
+    assert_eq!(ctx.field("noteTitle"), "空白草稿");
+    assert_eq!(ctx.call(json!({"op":"get","id":note["id"]}))?, note);
     Ok(())
 }
