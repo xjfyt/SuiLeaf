@@ -1,0 +1,31 @@
+[package]
+name = "suileaf-store"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+hmac = "0.12"
+sha2 = "0.10"
+argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+hex = "0.4"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+uuid = { version = "1", features = ["v4"] }
+zeroize = "1"
+
+# SQLCipher uses Apple's CommonCrypto when built on Apple with no OPENSSL_DIR.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled-sqlcipher"] }
+
+[target.'cfg(not(target_vendor = "apple"))'.dependencies]
+rusqlite = { version = "0.32.1", features = ["bundled-sqlcipher-vendored-openssl"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
