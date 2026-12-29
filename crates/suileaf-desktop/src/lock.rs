@@ -315,7 +315,7 @@ fn credentials(ui: &mut Ui<'_, '_>, form: Rect, step: Step, visible: bool) {
             "设置主密码，在本机加密保存笔记。",
             "创建笔记库",
         ),
-        Step::Unlock => ("解锁岁笺", "输入主密码，打开本机的笔记库。", "解锁"),
+        Step::Unlock => ("解锁笔记库", "输入主密码，打开本机的笔记库。", "解锁"),
         Step::Reset => (
             "重设主密码",
             "使用离线恢复码重设主密码。单篇密码保持不变。",
@@ -443,7 +443,7 @@ fn recovery(ui: &mut Ui<'_, '_>, form: Rect, code: &str, visible: bool) {
         13.,
         theme::muted(),
     );
-    submit_button(ui, r(360., 44.), "vault-continue", "已保存，进入岁笺");
+    submit_button(ui, r(360., 44.), "vault-continue", "已保存，开始写作");
 }
 
 #[cfg(test)]

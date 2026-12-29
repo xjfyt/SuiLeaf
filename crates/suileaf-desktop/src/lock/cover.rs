@@ -106,26 +106,6 @@ fn brand(ui: &mut Ui<'_, '_>, x: f32, y: f32) {
     let icon = Rect::new(x, y, 54., 54.);
     enamel(ui, icon, 15.);
     ui.logo(icon.inset(9., 9.), WHITE);
-    ui.bold(
-        Rect::new(x + 70., y, 76., 54.),
-        "岁笺",
-        31.,
-        if theme::dark() {
-            WHITE
-        } else {
-            Color::hex(0x123b6d)
-        },
-    );
-    ui.label(
-        Rect::new(x + 148., y + 3., 100., 54.),
-        "SuiLeaf",
-        22.,
-        if theme::dark() {
-            Color::hex(0xdcefff)
-        } else {
-            Color::hex(0x285382)
-        },
-    );
 }
 
 fn date(ui: &mut Ui<'_, '_>, x: f32, cy: f32) {

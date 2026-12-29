@@ -34,7 +34,7 @@ fn sync_label(status: &Value) -> (String, Color, &'static str) {
     }
 }
 
-fn backdrop(ui: &mut Ui, r: Rect) {
+pub(crate) fn backdrop(ui: &mut Ui, r: Rect) {
     let shade = Color::hex(0x11233d);
     ui.f.shadow(r, RADIUS, 13., 2.5, shade.alpha(0.072), None);
     ui.f.shadow(r, RADIUS, 4., 0.8, shade.alpha(0.05), None);
@@ -99,30 +99,25 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree) {
             "新建笔记   Ctrl N"
         },
     );
-    let home = Rect::new(r.x + 9., 59., r.w - 18., 35.);
+    let home = Rect::new(r.x + 9., 49., r.w - 18., 33.);
     ui.hit(home, "$today");
     if ui.hover(home) {
-        ui.fill(home, theme::tint(), 18.);
+        ui.fill(home, theme::tint(), 16.5);
         ui.surface.tooltip = Some((home, "打开今天的日记".into()));
     }
-    ui.logo(
-        Rect::new(home.x + 10., home.y + 6., 23., 23.),
+    ui.icon(
+        Rect::new(home.x + 10., home.y + 7., 19., 19.),
+        "calendar",
         theme::accent(),
     );
-    ui.bold(
-        Rect::new(home.x + 41., home.y, 47., 35.),
-        "岁笺",
-        17.,
+    ui.label(
+        Rect::new(home.x + 38., home.y, home.w - 46., home.h),
+        "今天",
+        14.,
         theme::ink(),
     );
-    ui.label(
-        Rect::new(home.x + 84., home.y + 1., 74., 34.),
-        "SuiLeaf",
-        12.,
-        theme::muted(),
-    );
     let settings = Rect::new(r.x + 9., r.bottom() - 47., r.w - 18., 35.);
-    tree.draw(ui, Rect::new(r.x, 106., r.w, settings.y - 113.), route);
+    tree.draw(ui, Rect::new(r.x, 90., r.w, settings.y - 97.), route);
     ui.hit(settings, "$settings");
     let active = matches!(route, Route::Settings | Route::Conflicts | Route::Trash);
     let ink = if active {

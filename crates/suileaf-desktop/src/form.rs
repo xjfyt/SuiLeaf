@@ -186,6 +186,19 @@ impl Form {
         );
     }
 
+    pub fn active_id(&self) -> &str {
+        &self.active
+    }
+
+    pub fn select_all(&mut self, id: &str) {
+        self.focus(id);
+        self.preedit.zeroize();
+        if let Some(field) = self.fields.get_mut(id) {
+            field.anchor = 0;
+            field.cursor = field.text.len();
+        }
+    }
+
     pub fn active(&self) -> bool {
         !self.active.is_empty()
     }
@@ -510,8 +523,8 @@ fn paint_field(ui: &mut Ui<'_, '_>, r: Rect, id: &str, hint: &str, display: Disp
         lock,
     } = Geometry::new(r, id, secret);
     ui.hit(r, &format!("$field:{id}"));
-    // 带搜索图标的复合控件由文档浏览页统一绘制外观。
-    if id != "library.query" || secret {
+    // 搜索栏与文档标题直接在各自的页面上编辑。
+    if !matches!(id, "library.query" | "noteTitle") || secret {
         surface(ui, r, radius, focused, secret);
     }
     if lock && matches!(display, Display::Secret) {

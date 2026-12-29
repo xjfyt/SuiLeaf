@@ -23,6 +23,10 @@ pub enum Route {
     Note(String),
     New(Option<String>),
     NewIn(String),
+    NewChild {
+        parent_id: String,
+        path: String,
+    },
     Rename(String, String),
     RenameNotebook {
         path: String,
@@ -44,12 +48,18 @@ impl Route {
     pub fn full(&self) -> bool {
         matches!(self, Self::Lock | Self::Bootstrap)
     }
+
+    /// 设置复用侧栏位置，仍属于需要解锁、允许同步的工作区。
+    pub fn has_tree(&self) -> bool {
+        !self.full() && !matches!(self, Self::Settings | Self::Trash | Self::Conflicts)
+    }
 }
 
 // 输入含密码或明文，禁止派生 Debug 或写入诊断日志。
 pub enum Input {
     Action(String),
     Rename(String),
+    Icon(String),
     Change(String),
     Submit(String),
     Key(Key, ModifiersState),
@@ -67,6 +77,8 @@ pub enum Input {
 
 pub trait Panel {
     fn blur(&mut self) {}
+
+    fn sidebar_changed(&mut self, _ctx: &mut Ctx) {}
 
     fn enter(&mut self, _ctx: &mut Ctx, _route: Route) -> Result<()> {
         Ok(())

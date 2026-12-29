@@ -171,7 +171,23 @@ fn simulated_journal_session_preserves_entries_and_stops_dispatch_when_locked() 
     shell.dispatch(Input::Action("vault-submit".into()))?;
     settle(&mut shell)?;
     let saved = shell.ctx.call(list)?;
-    assert_eq!(saved[0]["body"], SAMPLE);
+    let entries = saved.as_array().context("文档列表缺失")?;
+    let day = entries
+        .iter()
+        .find(|n| n["date"].is_string())
+        .context("未重读到日记")?;
+    assert_eq!(day["body"], SAMPLE);
+    assert_eq!(day["path"], "日记");
+    let month = entries
+        .iter()
+        .find(|n| n["id"] == day["parentId"])
+        .context("缺少月份")?;
+    let year = entries
+        .iter()
+        .find(|n| n["id"] == month["parentId"])
+        .context("缺少年份")?;
+    assert!(year["title"].as_str().unwrap_or_default().ends_with('年'));
+    assert!(month["title"].as_str().unwrap_or_default().ends_with('月'));
     shell.navigate(Route::Library)?;
     assert!(shell.ctx.busy());
     assert!(shell.shortcut("l")?);
@@ -214,5 +230,115 @@ fn dirty_form_needs_fresh_authentication_when_auto_lock_cannot_discard_it() -> R
     settle(&mut shell)?;
     assert!(shell.guarded.is_none());
     assert_eq!(shell.ctx.field("draft"), SAMPLE);
+    Ok(())
+}
+
+fn enter(shell: &mut Shell) -> Result<()> {
+    shell.dispatch(Input::Key(
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Enter),
+        winit::keyboard::ModifiersState::empty(),
+    ))
+}
+
+/// 通过真实命中区域操作，不用路由调用模拟树上的加号。
+fn tree_button(shell: &mut Shell, key: &str, button: &str) -> Result<()> {
+    let index = shell.tree.visible_row(key)?;
+    let row = shell
+        .surface
+        .hits
+        .rect_of(&format!("tree.open:{index}"))
+        .context("树行不可点击")?;
+    shell.surface.pointer = Some((row.x + row.w * 0.5, row.y + row.h * 0.5));
+    snapshot_at(shell, &format!("hover-{button}-{index}"), 1072., 724., 1.)?;
+    click(shell, &format!("tree.{button}:{index}"))?;
+    shell.surface.pointer = None;
+    Ok(())
+}
+
+#[test]
+fn notebook_to_three_documents_and_icon_picker_keeps_navigation_and_focus() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ctx = Ctx::new(temp.path().join("vault"))?;
+    ctx.call(json!({"op":"create","password":PASS}))?;
+    ctx.refresh(false)?;
+    let mut shell = Shell::new(ctx)?;
+    shell.navigate(Route::Today)?;
+    snapshot(&mut shell, "fresh")?;
+    click(&mut shell, "tree.create")?;
+    assert!(shell.ctx.focused("tree.title"));
+    shell.dispatch(Input::Insert("旅行".into()))?;
+    snapshot(&mut shell, "create-book")?;
+    enter(&mut shell)?;
+    shell.ctx.notice = None;
+    let mut target = String::from("path:旅行");
+    let mut ids = Vec::<String>::new();
+    for (level, title) in ["江南", "苏州", "平江路"].iter().enumerate() {
+        snapshot(&mut shell, &format!("level-{level}"))?;
+        tree_button(&mut shell, &target, "new")?;
+        assert!(shell.ctx.focused("noteTitle"));
+        if level == 2 {
+            snapshot(&mut shell, "name-child")?;
+        }
+        shell.dispatch(Input::Insert((*title).into()))?;
+        if level == 2 {
+            snapshot(&mut shell, "naming")?;
+            click(&mut shell, "pickIcon")?;
+            assert!(shell.picker.is_open());
+            assert!(shell.ctx.focused("emoji.query"));
+            snapshot(&mut shell, "icons")?;
+            assert!(
+                shell
+                    .surface
+                    .hits
+                    .rect_of(&"$settings".to_owned())
+                    .is_none()
+            );
+            shell.dispatch(Input::Insert("🌿".into()))?;
+            snapshot(&mut shell, "icons-filtered")?;
+            enter(&mut shell)?;
+            assert!(!shell.picker.is_open());
+            assert!(shell.ctx.focused("noteTitle"));
+            assert_eq!(shell.ctx.field("noteTitle"), *title);
+        }
+        enter(&mut shell)?;
+        assert!(!shell.ctx.form.active());
+        let id = shell.ctx.open_note_id.clone().context("命名后未创建笔记")?;
+        let saved = shell.ctx.call(json!({"op":"get","id":id}))?;
+        assert_eq!(saved["title"], *title);
+        assert_eq!(saved["path"], "旅行");
+        assert_eq!(saved["parentId"].as_str(), ids.last().map(String::as_str));
+        if level == 2 {
+            assert_eq!(saved["icon"], "🌿");
+        }
+        target = format!("note:{id}");
+        ids.push(id);
+    }
+    shell.dispatch(Input::Insert(SAMPLE.into()))?;
+    snapshot(&mut shell, "nested")?;
+    let parent = format!("note:{}", ids[1]);
+    tree_button(&mut shell, &parent, "icon")?;
+    snapshot(&mut shell, "icons-parent")?;
+    click(&mut shell, "emoji.pick:0")?;
+    assert!(!shell.picker.is_open());
+    let changed = shell.ctx.call(json!({"op":"get","id":ids[1]}))?;
+    assert_eq!(changed["icon"], "📔");
+    assert_eq!(shell.ctx.open_note_id.as_ref(), ids.last());
+    snapshot(&mut shell, "after-parent")?;
+    click(&mut shell, "$settings")?;
+    settle(&mut shell)?;
+    snapshot(&mut shell, "vertical")?;
+    click(&mut shell, "prefs.close")?;
+    assert_eq!(shell.ctx.open_note_id.as_ref(), ids.last());
+    let leaf = shell.ctx.call(json!({"op":"get","id":ids[2]}))?;
+    assert_eq!(leaf["body"], SAMPLE);
+    assert_eq!(leaf["icon"], "🌿");
+    snapshot(&mut shell, "returned")?;
+    click(&mut shell, "pickIcon")?;
+    assert!(shell.picker.is_open());
+    shell.focus(false);
+    assert!(!shell.picker.is_open());
+    shell.focus(true);
+    shell.lock();
+    assert_eq!(shell.route, Route::Lock);
     Ok(())
 }

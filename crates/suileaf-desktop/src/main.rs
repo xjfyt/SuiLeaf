@@ -5,6 +5,7 @@
 //! 岁笺 Windows、macOS 与 Linux 共用的 CPUI 桌面宿主。
 mod context;
 mod editor;
+mod emoji;
 mod form;
 mod icons;
 mod library;
@@ -55,9 +56,9 @@ fn vault_path() -> Result<PathBuf> {
 fn main() {
     if run().is_err() {
         rfd::MessageDialog::new()
-            .set_title("岁笺")
+            .set_title("无法打开笔记库")
             .set_level(rfd::MessageLevel::Error)
-            .set_description("无法启动岁笺，请检查用户数据目录、桌面显示和系统字体。")
+            .set_description("请检查用户数据目录、桌面显示和系统字体。")
             .show();
         std::process::exit(1);
     }
@@ -87,7 +88,7 @@ struct View {
 impl View {
     fn open(events: &ActiveEventLoop) -> Result<Self> {
         let attrs = Window::default_attributes()
-            .with_title("岁笺  ·  SuiLeaf")
+            .with_title("笔记")
             .with_min_inner_size(LogicalSize::new(980., 680.))
             .with_inner_size(LogicalSize::new(1190., 790.));
         #[cfg(target_os = "macos")]

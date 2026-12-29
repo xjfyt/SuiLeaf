@@ -11,7 +11,14 @@ use suileaf_core::Service;
 use winit::keyboard::ModifiersState;
 
 use crate::form::Form;
-use crate::ui::{Input, Route};
+use crate::ui::{Input, Rect, Route};
+
+pub struct IconRequest {
+    pub id: String,
+    pub rev: String,
+    pub icon: String,
+    pub anchor: Rect,
+}
 
 struct Call {
     request: Value,
@@ -46,6 +53,7 @@ pub struct Ctx {
     pub check_status: bool,
     pub sidebar_dirty: bool,
     pub open_note_id: Option<String>,
+    pub icon_request: Option<IconRequest>,
     pub return_note: Option<String>,
 }
 
@@ -76,6 +84,7 @@ impl Ctx {
             check_status: false,
             sidebar_dirty: true,
             open_note_id: None,
+            icon_request: None,
             return_note: None,
         };
         ctx.refresh(false)?;
@@ -190,7 +199,18 @@ impl Ctx {
         Ok(())
     }
 
+    pub fn pick_icon(&mut self, id: &str, rev: &str, icon: &str, anchor: Rect) {
+        self.icon_request = Some(IconRequest {
+            id: id.to_owned(),
+            rev: rev.to_owned(),
+            icon: icon.to_owned(),
+            anchor,
+        });
+        self.redraw();
+    }
+
     pub fn reset(&mut self) {
+        self.icon_request = None;
         self.generation = self.generation.wrapping_add(1);
         self.form.clear_fields();
         self.notice = None;

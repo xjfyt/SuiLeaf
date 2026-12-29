@@ -16,7 +16,11 @@ const UNLOCK: &str = "screen-password";
 fn panel_for(route: &Route) -> Box<dyn Panel> {
     match route {
         Route::Lock => Box::<Lock>::default(),
-        Route::Today | Route::Note(_) | Route::New(_) | Route::NewIn(_) => Box::<Notes>::default(),
+        Route::Today
+        | Route::Note(_)
+        | Route::New(_)
+        | Route::NewIn(_)
+        | Route::NewChild { .. } => Box::<Notes>::default(),
         Route::Calendar | Route::Library | Route::Search => Box::<Library>::default(),
         Route::Ledger { .. } | Route::Sheets | Route::Table(_) => Box::<Sheets>::default(),
         Route::Rename(..) | Route::RenameNotebook { .. } => unreachable!("改名不创建独立页面"),
@@ -31,6 +35,7 @@ pub struct Shell {
     pub surface: Surface,
     panel: Box<dyn Panel>,
     tree: SidebarTree,
+    picker: crate::emoji::Picker,
     route: Route,
     last_action: Instant,
     next_tick: Instant,
@@ -52,6 +57,7 @@ impl Shell {
             ctx,
             panel,
             tree: SidebarTree::default(),
+            picker: Default::default(),
             route,
             surface: Surface::default(),
             last_action: now,
@@ -78,8 +84,9 @@ impl Shell {
             self.panel.event(&mut self.ctx, Input::Rename(title))?;
             return self.refresh_tree();
         }
-        let previous = self.ctx.open_note_id.clone();
+        self.dismiss_picker();
         self.panel.leave(&mut self.ctx)?;
+        let previous = self.ctx.open_note_id.take();
         self.tree.cancel(&mut self.ctx);
         let mut rename_result = Ok(());
         let route = if let Route::RenameNotebook {
@@ -98,7 +105,10 @@ impl Shell {
                 .unwrap_or_else(|| self.route.clone());
             match result {
                 Ok(info) => {
-                    if let Route::NewIn(ref mut p) = reopen
+                    if let Route::NewIn(ref mut p)
+                    | Route::NewChild {
+                        path: ref mut p, ..
+                    } = reopen
                         && (*p == path
                             || p.strip_prefix(&path)
                                 .is_some_and(|tail| tail.starts_with('/')))
@@ -155,19 +165,37 @@ impl Shell {
 
     fn refresh_tree(&mut self) -> Result<()> {
         if !self.ctx.busy()
-            && !self.route.full()
+            && self.route.has_tree()
             && self.guarded.is_none()
             && self.ctx.sidebar_dirty
         {
             self.ctx.sidebar_dirty = false;
             self.tree.refresh(&mut self.ctx)?;
+            self.panel.sidebar_changed(&mut self.ctx);
         }
         Ok(())
+    }
+
+    fn dismiss_picker(&mut self) {
+        self.ctx.icon_request = None;
+        if self.picker.is_open() {
+            self.picker.cancel(&mut self.ctx);
+            self.surface.reset();
+        }
     }
 
     fn open_requested(&mut self) -> Result<()> {
         if let Some(route) = self.ctx.next.take() {
             self.navigate(route)?;
+        } else if let Some(req) = self.ctx.icon_request.take()
+            && self.route.has_tree()
+            && self.ctx.status["unlocked"] == true
+            && self.guarded.is_none()
+            && !self.obscured()
+        {
+            self.picker
+                .open(&mut self.ctx, &req.id, &req.rev, &req.icon, req.anchor)?;
+            self.surface.reset();
         }
         Ok(())
     }
@@ -189,6 +217,7 @@ impl Shell {
         self.privacy = !focused;
         self.ctx.mods = Default::default();
         if !focused {
+            self.dismiss_picker();
             self.surface.hover_since = None;
             self.panel.blur();
             self.surface.reset();
@@ -202,6 +231,7 @@ impl Shell {
     }
 
     pub fn lock(&mut self) {
+        self.dismiss_picker();
         if self.ctx.busy() {
             self.lock_after_job = true;
             self.ctx.redraw();
@@ -235,6 +265,7 @@ impl Shell {
         if self.guarded.is_some() {
             bail!("仍有未保存的改动，请先解锁");
         }
+        self.dismiss_picker();
         self.panel.leave(&mut self.ctx)?;
         self.ctx.call(json!({"op":"lock"}))?;
         Ok(())
@@ -261,7 +292,15 @@ impl Shell {
                     }
                     _ => {}
                 }
-            } else if !self.route.full() && self.tree.owns(&self.ctx, &input) {
+            } else if self.picker.is_open() && !matches!(input, Input::Done(..)) {
+                let chosen = self.picker.event(&mut self.ctx, input);
+                if !self.picker.is_open() {
+                    self.surface.reset();
+                }
+                if let Some(icon) = chosen? {
+                    self.panel.event(&mut self.ctx, Input::Icon(icon))?;
+                }
+            } else if self.route.has_tree() && self.tree.owns(&self.ctx, &input) {
                 self.tree.event(&mut self.ctx, input)?;
             } else {
                 self.panel.event(&mut self.ctx, input)?;
@@ -309,8 +348,17 @@ impl Shell {
         self.ctx.redraw();
         let shift = self.ctx.mods.shift_key();
         let hit = self.surface.hits.at(x, y).cloned();
+        if self.picker.is_open() {
+            match hit.as_deref() {
+                Some("$field:emoji.query") => self.ctx.form.click("emoji.query", x, shift),
+                Some(id) if id.starts_with("emoji.") => self.dispatch(Input::Action(id.into()))?,
+                Some("$dismiss") => self.ctx.notice = None,
+                _ => self.dispatch(Input::Down(x, y, shift))?,
+            }
+            return Ok(false);
+        }
         if self.guarded.is_none()
-            && !self.route.full()
+            && self.route.has_tree()
             && !hit
                 .as_deref()
                 .is_some_and(|id| id.starts_with("tree.") || id.starts_with("$field:tree."))
@@ -399,7 +447,9 @@ impl Shell {
                 self.lock();
             }
             if !self.ctx.busy() && self.guarded.is_none() {
-                self.panel.event(&mut self.ctx, Input::Tick)?;
+                if !self.picker.is_open() {
+                    self.panel.event(&mut self.ctx, Input::Tick)?;
+                }
                 self.open_requested()?;
                 if self.ctx.busy() {
                     return Ok(());
@@ -441,13 +491,7 @@ impl Shell {
         ui.fill(area, crate::theme::bg(), 0.);
         if obscured {
             ui.logo(
-                Rect::new(area.w / 2. - 28., area.h / 2. - 62., 56., 56.),
-                crate::theme::accent(),
-            );
-            ui.center(
-                Rect::new(0., area.h / 2. + 8., area.w, 34.),
-                "岁笺   SuiLeaf",
-                19.,
+                Rect::new(area.w / 2. - 28., area.h / 2. - 28., 56., 56.),
                 crate::theme::accent(),
             );
             return;
@@ -468,12 +512,15 @@ impl Shell {
             );
             ui.field(Rect::new(r.x, r.y + 98., r.w, 43.), UNLOCK, "主密码", true);
             ui.primary(Rect::new(r.x, r.y + 157., r.w, 43.), "$resume", "继续编辑");
-        } else if self.route.full() {
+        } else if !self.route.has_tree() {
             self.panel.draw(&mut ui, area);
         } else {
             navigation::sidebar(&mut ui, area, &self.route, &mut self.tree);
             let body = Rect::new(SIDEBAR, 0., (area.w - SIDEBAR).max(0.), area.h);
             self.panel.draw(&mut ui, body);
+        }
+        if self.picker.is_open() && self.guarded.is_none() {
+            self.picker.draw(&mut ui, area);
         }
         if !ui.ctx.busy() && ui.ctx.notice.is_none() {
             ui.explain_hover(area);
