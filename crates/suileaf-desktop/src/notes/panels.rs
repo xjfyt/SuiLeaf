@@ -30,6 +30,7 @@ impl Notes {
             Drawer::None => return,
             Drawer::More => return self.draw_more(ui, area),
             Drawer::Details => ("笔记信息", "info"),
+            Drawer::Insert if self.new_table.is_some() => ("新建数据表", "table"),
             Drawer::Insert => ("插入", "plus"),
             Drawer::Format => ("排版与编辑", "heading"),
             Drawer::History if self.selected.is_some() => ("版本预览", "history"),
@@ -43,7 +44,7 @@ impl Notes {
             Drawer::Review => ("日记回顾", "calendar"),
             Drawer::Outline => ("文章大纲", "outline"),
             Drawer::References => ("引用笔记", "link"),
-            Drawer::Backlinks => ("引用本篇的笔记", "link"),
+            Drawer::Backlinks => ("双向链接", "link"),
             Drawer::SaveFailed => ("本机未能保存", "warning"),
         };
 
@@ -64,22 +65,23 @@ impl Notes {
             Drawer::Unprotect | Drawer::Delete | Drawer::SaveFailed => theme::red(),
             _ => theme::accent(),
         };
-        let mark = Rect::new(inner.x, inner.y + 20., 32., 32.);
+        let style = CloseStyle::native();
+        let offset = if style.leading() { 46. } else { 0. };
+        let mark = Rect::new(inner.x + offset, inner.y + 20., 32., 32.);
         ui.fill(mark, color.alpha(0.10), 16.);
         ui.icon(mark.inset(7., 7.), icon, color);
         ui.bold(
-            Rect::new(inner.x + 42., mark.y, inner.w - 84., mark.h),
+            Rect::new(mark.x + 42., mark.y, inner.w - 98., mark.h),
             title,
             17.,
             theme::ink(),
         );
-        let close = Rect::new(inner.right() - 32., mark.y, 32., 32.);
-        ui.fill(close, theme::panel().alpha(0.55), 16.);
-        ui.icon_button(close, "close", "close", "关闭");
+        style.draw(ui, row(inner, 20., 32.), "close", "关闭   Esc");
         ui.fill(row(inner, 68., 1.), theme::line().alpha(0.85), 0.);
         let r = Rect::new(inner.x, inner.y + 82., inner.w, (inner.h - 106.).max(0.));
         match self.drawer {
             Drawer::None => {}
+            Drawer::Insert if self.new_table.is_some() => self.draw_new_table(ui, r),
             Drawer::Details => {
                 self.icon_rect = details(ui, r, !s(&self.note, "parentId").is_empty());
             }
@@ -164,11 +166,37 @@ impl Notes {
                 "保存笔记后可在这里查看历史版本",
             ),
             Drawer::References => ("选择笔记，在光标处插入链接。", "没有匹配的笔记"),
-            Drawer::Backlinks => ("仅显示通过内部链接引用本篇的普通笔记。", "暂未找到引用来源"),
+            Drawer::Backlinks if self.links.loading() || !self.current_links(ui.ctx) => {
+                ui.center(r, "正在查找链接…", 13., theme::muted());
+                return;
+            }
+            Drawer::Backlinks => {
+                let outgoing = self.links.outgoing();
+                let (sources, targets) = self.links.counts(self.items.len());
+                let width = (r.w - 8.) * 0.5;
+                ui.pill(
+                    Rect::new(r.x, r.y, width, 35.),
+                    "linksIn",
+                    &format!("引用本篇   {sources}"),
+                    !outgoing,
+                );
+                ui.pill(
+                    Rect::new(r.right() - width, r.y, width, 35.),
+                    "linksOut",
+                    &format!("本篇引用   {targets}"),
+                    outgoing,
+                );
+                if outgoing {
+                    ("", "输入 [[ 即可链接其他笔记或日期")
+                } else {
+                    ("", "暂时没有笔记引用本篇")
+                }
+            }
             _ => return,
         };
         let hint_y = if self.drawer == Drawer::Insert {
-            insert_actions(ui, r, self.locked())
+            let convert = !self.editor.selection().is_empty() && !self.editor.in_table();
+            insert_actions(ui, r, self.locked(), self.table_size, convert)
         } else {
             0.
         };
@@ -178,6 +206,7 @@ impl Notes {
                 ui.pill(row(r, 34., 36.), "attach", "从本机添加附件", false);
                 84.
             }
+            Drawer::Backlinks => 48.,
             Drawer::References => {
                 ui.field(row(r, 34., 36.), "refQuery", "搜索标题或路径", false);
                 84.
@@ -204,6 +233,13 @@ impl Notes {
 
         self.offset = self.offset.min(total.saturating_sub(self.page_size));
         let end = (self.offset + self.page_size).min(total);
+        if self.drawer == Drawer::Backlinks
+            && self
+                .selected
+                .is_some_and(|i| !(self.offset..end).contains(&i))
+        {
+            self.selected = None;
+        }
         for i in self.offset..end {
             let item = &self.items[i];
             let box_ = row(list, (i - self.offset) as f32 * ROW, ROW - 3.);
@@ -213,7 +249,8 @@ impl Notes {
             }
             let action = format!("pick:{i}");
             let current = self.drawer == Drawer::History && s(item, "rev") == self.rev();
-            let hovered = ui.hover(box_);
+            let hovered =
+                ui.hover(box_) || (self.drawer == Drawer::Backlinks && self.selected == Some(i));
             if hovered || current {
                 ui.fill(
                     box_,
@@ -236,15 +273,21 @@ impl Notes {
                 _ => "notes",
             };
             let icon_box = Rect::new(text.x, text.y + (text.h - 18.) / 2., 18., 18.);
-            ui.icon(
-                icon_box,
-                icon,
-                if hovered || current {
-                    theme::accent()
-                } else {
-                    theme::muted()
-                },
-            );
+            if matches!(self.drawer, Drawer::Backlinks | Drawer::References)
+                && !s(item, "icon").is_empty()
+            {
+                crate::emoji::paint(ui, icon_box.inset(-2., -2.), s(item, "icon"));
+            } else {
+                ui.icon(
+                    icon_box,
+                    icon,
+                    if hovered || current {
+                        theme::accent()
+                    } else {
+                        theme::muted()
+                    },
+                );
+            }
             let label = Rect::new(text.x + 30., text.y, text.w - 78., text.h);
             let title = match self.drawer {
                 Drawer::Attachments => s(item, "name"),
@@ -283,6 +326,19 @@ impl Notes {
             }
         }
         let footer = row(r, r.h - 32., 32.);
+        if self.drawer == Drawer::Backlinks && self.offset == 0 && end == total {
+            ui.center(
+                footer,
+                if cfg!(target_os = "macos") {
+                    "按住 ⌘ 单击正文中的链接可直接跳转"
+                } else {
+                    "按住 Ctrl 单击正文中的链接可直接跳转"
+                },
+                12.,
+                theme::muted(),
+            );
+            return;
+        }
         ui.center(
             footer,
             &format!("{}–{}  /  {}", self.offset + 1, end, total),
@@ -325,11 +381,21 @@ fn insert_commands(
 }
 
 // 上方动作固定，只有下方的数据表列表跟随滚轮和翻页按钮移动。
-fn insert_actions(ui: &mut Ui<'_, '_>, r: Rect, locked: bool) -> f32 {
+fn insert_actions(
+    ui: &mut Ui<'_, '_>,
+    r: Rect,
+    locked: bool,
+    size: table::Size,
+    convert: bool,
+) -> f32 {
     ui.bold(row(r, 0., 22.), "正文内容", 13., theme::muted());
     let mut y = 26.;
     for (action, icon, title) in insert_commands(locked) {
         let line = row(r, y, 38.);
+        if action == "fmt:table" {
+            y += size.draw(ui, line, convert);
+            continue;
+        }
         if ui.hover(line) {
             ui.fill(line, theme::tint(), 10.);
         }
@@ -345,16 +411,29 @@ fn insert_actions(ui: &mut Ui<'_, '_>, r: Rect, locked: bool) -> f32 {
             14.,
             theme::ink(),
         );
+        if action == "ledger" {
+            ui.link(
+                Rect::new(line.right() - 104., line.y + 3., 104., 32.),
+                "insertLedger",
+                "引用收支表",
+            );
+        }
         y += 40.;
     }
     ui.fill(row(r, y + 10., 1.), theme::line(), 0.);
-    ui.bold(row(r, y + 24., 22.), "关联数据表", 13., theme::muted());
-    ui.link(
-        Rect::new(r.right() - 108., r.y + y + 20., 108., 30.),
-        "newTable",
-        "新建表格笔记",
+    ui.bold(
+        row(r, y + 24., 22.),
+        "数据表 · 筛选与汇总",
+        13.,
+        theme::muted(),
     );
-    y + 52.
+    ui.pill(
+        Rect::new(r.right() - 112., r.y + y + 19., 110., 32.),
+        "newTable",
+        "新建数据表",
+        true,
+    );
+    y + 56.
 }
 
 fn table_entry(ui: &mut Ui<'_, '_>, r: Rect, item: &Value, index: usize) {
@@ -691,6 +770,10 @@ fn formats(ui: &mut Ui<'_, '_>, r: Rect, source: bool) {
                 ("alignCenter", "居中"),
                 ("alignRight", "右对齐"),
                 ("filterTable", "筛选"),
+                ("narrowColumn", "缩窄本列"),
+                ("widenColumn", "加宽本列"),
+                ("resetWidths", "自动列宽"),
+                ("deleteTable", "删除整表"),
             ],
         ),
         (

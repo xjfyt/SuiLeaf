@@ -2,16 +2,23 @@
 //! 只有保存回执可前移修订基线，任何错误都不会清空当前编辑器。
 mod actions;
 mod assets;
+mod card;
 mod hierarchy;
+mod history;
+mod insert_table;
+mod links;
 mod media;
 mod panels;
 mod session;
+mod table;
+mod template;
 #[cfg(test)]
 mod tests;
 mod view;
 
 use crate::{context_menu::Target, editor::Editor, ui::*};
 use chrono::{Local, NaiveDate};
+pub(crate) use history::ReadingPosition;
 use std::time::{Duration, Instant};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use zeroize::Zeroizing;
@@ -40,6 +47,10 @@ enum Drawer {
 #[derive(Default)]
 pub struct Notes {
     editor: Editor,
+    links: links::Links,
+    table_size: table::Size,
+    new_table: Option<insert_table::Draft>,
+    template: template::DailyTemplate,
     // 仅打开时保存原始元数据，正文由 Editor 持有。关闭锁定后仅 retained_id 有值。
     note: Value,
     // 目录树指定的起始路径本身不构成一次编辑。
@@ -121,14 +132,25 @@ enum Operation {
 impl Panel for Notes {
     fn sensitive(&self) -> bool {
         self.locked()
+            || (self.failed && self.template_preview())
             || matches!(
                 self.drawer,
                 Drawer::Protect | Drawer::ProtectCopy | Drawer::Unprotect
             )
     }
 
+    fn pump(&mut self, ctx: &mut Ctx) -> Result<()> {
+        self.pump_links(ctx)
+    }
+
+    fn wake_at(&self) -> Option<Instant> {
+        self.links.wake_at()
+    }
+
     fn blur(&mut self) {
+        self.links.cancel_completion();
         self.dragging = false;
+        self.editor.cancel_column_drag();
         // 调用 preedit 会请求下一帧跟随光标。未组词时保持手动滚动的阅读位置。
         if self.composing || self.editor.composing() {
             self.composing = false;
@@ -138,6 +160,10 @@ impl Panel for Notes {
 
     fn enter(&mut self, ctx: &mut Ctx, route: Route) -> Result<()> {
         self.open(ctx, route)
+    }
+
+    fn table_titles(&mut self, titles: Option<&crate::tree::TableTitles>) {
+        self.editor.set_table_titles(titles);
     }
 
     fn sidebar_changed(&mut self, ctx: &mut Ctx) {
@@ -158,7 +184,9 @@ impl Panel for Notes {
         {
             return Ok(None);
         }
+        self.links.cancel_completion();
         self.dragging = false;
+        self.editor.cancel_column_drag();
         self.last_click = None;
         if !self.body.contains(x, y) {
             return Ok(Some(Target::Note {
@@ -170,11 +198,14 @@ impl Panel for Notes {
         if !self.editor.prepare_context(x, y) {
             return Ok(None);
         }
+        if let Some(card) = self.card_menu(x, y) {
+            return Ok(Some(card));
+        }
         Ok(Some(Target::Editor {
             selected: !self.editor.selection().is_empty(),
             nonempty: !self.editor.text().is_empty(),
             source: self.editor.is_source(),
-            in_table: self.editor.in_table(),
+            table: self.editor.table_context(),
             undo: self.editor.can_undo(),
             redo: self.editor.can_redo(),
         }))
@@ -193,7 +224,9 @@ impl Panel for Notes {
         {
             bail!("请先完成加锁，或关闭密码面板并保留普通笔记");
         }
+        self.links.cancel_completion();
         self.dragging = false;
+        self.editor.cancel_column_drag();
         self.last_click = None;
         // 弹出搜索或设置时仍保留原输入框、选区和滚动位置。确认保存后才允许切换。
         if self.editing_title {
@@ -208,7 +241,7 @@ impl Panel for Notes {
 
     fn resume(&mut self, ctx: &mut Ctx) -> Result<()> {
         // 弹层可能改动回收站或处理冲突，即使 lastSync 不变也要复核。
-        if !self.id().is_empty() && !self.dirty() {
+        if (!self.id().is_empty() || self.template_preview()) && !self.dirty() {
             self.refresh_clean(ctx)?;
         }
         self.refresh_parents(ctx);
@@ -216,15 +249,34 @@ impl Panel for Notes {
     }
 
     fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
+        self.leave_for_history(ctx).map(drop)
+    }
+
+    fn leave_for_history(&mut self, ctx: &mut Ctx) -> Result<Option<ReadingPosition>> {
         // 已结束的页面只保留提交过的内容，不将候选文本写入库。
         if self.composing || self.editor.composing() {
             self.blur();
         }
         self.suspend(ctx)?;
+        let position = self.reading_position(ctx);
         ctx.clear_fields();
         // 桌面会话在 leave 后收走新创建的 ID，以便从设置等页面返回这篇笔记。
         *self = Self::default();
-        Ok(())
+        Ok(position)
+    }
+
+    fn restore_position(&mut self, position: ReadingPosition) {
+        self.restore_reading_position(position);
+    }
+
+    fn history_blocked(&self) -> bool {
+        self.composing
+            || self.editor.composing()
+            || self.pending.is_some()
+            || self.editor.has_menu()
+            || self.dragging
+            || self.drawer != Drawer::None
+            || self.links.completing()
     }
 
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
@@ -306,6 +358,13 @@ impl Panel for Notes {
             }
         }
         let before = self.editor.revision();
+        let typing = matches!(
+            input,
+            Input::Insert(_) | Input::Key(Key::Named(NamedKey::Backspace | NamedKey::Delete), _)
+        );
+        if self.handle_completion(ctx, &input)? {
+            return Ok(());
+        }
         match input {
             Input::Action(id) => self.action(ctx, &id)?,
             Input::Rename(title) => {
@@ -340,11 +399,17 @@ impl Panel for Notes {
                 self.mouse_down(ctx, x, y, shift)?
             }
             Input::Drag(x, y) if self.dragging => self.editor.drag(x, y),
-            Input::Up => self.dragging = false,
+            Input::Up => {
+                self.dragging = false;
+                self.editor.finish_column_drag();
+            }
             _ => {}
         }
         if before != self.editor.revision() && self.editor.revision() != self.saved_revision {
             self.changed = Some(Instant::now());
+        }
+        if typing && before != self.editor.revision() {
+            self.schedule_completion(ctx);
         }
         if self.editor.take_table_request() && self.drawer == Drawer::None {
             self.action(ctx, "insert")?;

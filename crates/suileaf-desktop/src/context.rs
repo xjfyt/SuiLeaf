@@ -115,7 +115,7 @@ impl Ctx {
         self.request(json!({"op":"quickFind","vaultId":vault,"query":query,"scope":scope}))
     }
 
-    fn request(&self, request: Value) -> Result<Receiver<Result<Value>>> {
+    pub(crate) fn request(&self, request: Value) -> Result<Receiver<Result<Value>>> {
         ensure!(!self.busy(), "请等待当前任务结束");
         let (tx, rx) = mpsc::channel();
         self.sender
@@ -129,6 +129,8 @@ impl Ctx {
             request["op"].as_str(),
             Some(
                 "save"
+                    | "createDailyLink"
+                    | "setDailyTemplate"
                     | "delete"
                     | "restore"
                     | "protect"

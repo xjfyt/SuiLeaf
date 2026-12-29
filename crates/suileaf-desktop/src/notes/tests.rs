@@ -4,7 +4,7 @@ use anyhow::ensure;
 use tempfile::TempDir;
 use uuid::Uuid;
 
-fn fixture() -> Result<(TempDir, Ctx, Notes)> {
+pub(super) fn fixture() -> Result<(TempDir, Ctx, Notes)> {
     let root = tempfile::tempdir()?;
     let mut ctx = Ctx::new(root.path().join("synthetic"))?;
     ctx.call(json!({"op":"create","password":Uuid::new_v4().to_string()}))?;
@@ -12,7 +12,7 @@ fn fixture() -> Result<(TempDir, Ctx, Notes)> {
     Ok((root, ctx, Notes::default()))
 }
 
-fn receipt(notes: &mut Notes, ctx: &mut Ctx) -> Result<()> {
+pub(super) fn receipt(notes: &mut Notes, ctx: &mut Ctx) -> Result<()> {
     let start = Instant::now();
     loop {
         if let Some(input) = ctx.poll() {
@@ -125,6 +125,7 @@ fn references_insert_by_id_and_resolve_back_to_source_after_rename() -> Result<(
     )?;
     n.enter(&mut ctx, Route::Note(id.clone()))?;
     n.action(&mut ctx, "backlinks")?;
+    super::links::tests::settle(&mut n, &mut ctx)?;
     ensure!(n.items.len() == 1 && n.items[0]["id"] != id);
     n.action(&mut ctx, "pick:0")?;
     ensure!(
@@ -226,10 +227,8 @@ fn insert_actions_distinguish_markdown_table_reference_and_ledger_entry() -> Res
     let (_root, mut ctx, mut n) = fixture()?;
     n.enter(&mut ctx, Route::New(None))?;
     n.event(&mut ctx, Input::Action("insert".into()))?;
-    ensure!(n.drawer == Drawer::Insert && n.items[0]["id"] == "ledger");
-    n.event(&mut ctx, Input::Action("openTable:0".into()))?;
-    ensure!(ctx.next.take() == Some(Route::Table("ledger".into())));
-    n.event(&mut ctx, Input::Action("pick:0".into()))?;
+    ensure!(n.drawer == Drawer::Insert && n.items.is_empty());
+    n.event(&mut ctx, Input::Action("insertLedger".into()))?;
     ensure!(n.editor.text() == "![[table:ledger]]" && n.drawer == Drawer::None);
     n.event(&mut ctx, Input::Action("insert".into()))?;
     n.event(&mut ctx, Input::Action("ledger".into()))?;

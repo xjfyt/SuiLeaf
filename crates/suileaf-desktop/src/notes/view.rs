@@ -329,9 +329,14 @@ impl Notes {
                             "本篇附件"
                         },
                     ),
-                    ("backlinks", "link", "引用本篇的笔记"),
                 ]);
             }
+        }
+        if exists && !self.locked() {
+            rows.push(("backlinks", "link", "双向链接"));
+        }
+        if let Some(label) = self.template_label() {
+            rows.push(("toggleDailyTemplate", "calendar", label));
         }
         rows.push(if self.note["favorite"] == true {
             ("favorite", "bookmark-fill", "取消收藏")
@@ -358,11 +363,13 @@ impl Notes {
         } else {
             0.
         };
+        let available = r.h - TOP - HEIGHT - 7. - 46. - gap - 10.;
+        let row_height = (available / rows.len() as f32).clamp(26., 36.);
         let sheet = Rect::new(
             r.right() - 219.,
             r.y + TOP + HEIGHT + 7.,
             219.,
-            46. + rows.len() as f32 * 36. + gap,
+            46. + rows.len() as f32 * row_height + gap,
         );
         ui.hit(area, "close");
         ui.hit(sheet, "noop");
@@ -385,7 +392,7 @@ impl Notes {
                 );
                 y += gap;
             }
-            let cell = Rect::new(sheet.x + 8., y, sheet.w - 16., 36.);
+            let cell = Rect::new(sheet.x + 8., y, sheet.w - 16., row_height);
             let selected = ui.hover(cell) || self.selected == Some(i);
             let color = if destructive {
                 theme::red()
@@ -405,7 +412,11 @@ impl Notes {
                     12.,
                 );
             }
-            ui.icon(Rect::new(cell.x + 11., y + 9., 18., 18.), icon, color);
+            ui.icon(
+                Rect::new(cell.x + 11., y + (row_height - 18.) * 0.5, 18., 18.),
+                icon,
+                color,
+            );
             ui.label(
                 Rect::new(cell.x + 42., y, cell.w - 48., cell.h),
                 title,
@@ -413,7 +424,7 @@ impl Notes {
                 color,
             );
             ui.hit(cell, id);
-            y += 36.;
+            y += row_height;
         }
     }
 
@@ -430,25 +441,28 @@ impl Notes {
             "立即保存"
         } else if self.editing_title {
             "回车保存标题"
+        } else if self.template_preview() {
+            "日记模板 · 待填写"
         } else if self.id().is_empty() {
             ""
         } else {
             "已保存"
         };
         let status = Rect::new(r.right() - 132., r.y, 132., r.h);
+        let actionable = !label.is_empty() && (!self.template_preview() || self.dirty());
         ui.right(
             status,
             label,
             12.,
             if self.failed {
                 theme::red()
-            } else if ui.hover(status) {
+            } else if actionable && ui.hover(status) {
                 theme::accent()
             } else {
                 theme::muted()
             },
         );
-        if !label.is_empty() {
+        if actionable {
             ui.hit(status, if self.failed { "saveFailed" } else { "save" });
         }
         if self.editor.text().is_empty() {
@@ -489,8 +503,11 @@ impl Notes {
         );
         self.body = body;
         let focused = self.drawer == Drawer::None && !self.editing_title;
+        self.editor
+            .hover_divider(ui.surface.pointer.filter(|_| focused));
         let caret = self.editor.paint(ui.f, body, focused);
         if focused {
+            self.editor.column_zones(&mut ui.surface.column_zones);
             ui.surface.text_area = Some(body);
             ui.ime(caret.x, caret.bottom());
         }
@@ -503,12 +520,19 @@ impl Notes {
             let y = caret.y.clamp(body.y, body.y + 20.);
             ui.label(
                 Rect::new(x, y, body.w - 110., caret.h.max(23.)),
-                "开始书写，输入 / 插入内容",
+                if self.locked() || body.w < 495. {
+                    "开始书写，输入 / 插入内容"
+                } else {
+                    "开始书写，输入 / 插入内容，输入 [[ 链接笔记或日期"
+                },
                 16.,
                 theme::muted(),
             );
         }
         self.footer(ui, Rect::new(page.x, end, page.w, FOOTER));
+        if focused {
+            self.draw_completion(ui, caret);
+        }
     }
 }
 

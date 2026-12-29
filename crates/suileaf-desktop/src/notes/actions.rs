@@ -1,7 +1,6 @@
 //! 记录编辑、授权和跳转。正文中的 URI 只允许跳转库内记录，绝不交给系统打开。
 use super::*;
 use anyhow::ensure;
-use plinth_markdown::note_links::{LinkSyntax, extract_references};
 use std::collections::HashSet;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -23,7 +22,7 @@ fn split_tags(text: &str) -> Vec<&str> {
         .collect()
 }
 
-fn internal_id(id: &str) -> bool {
+pub(super) fn internal_id(id: &str) -> bool {
     (1..=128).contains(&id.len())
         && id
             .bytes()
@@ -39,14 +38,7 @@ fn shortcut(mods: ModifiersState) -> bool {
 }
 
 fn display_note(note: &Value, hint: &str) -> Value {
-    json!({"id":note["id"],"title":note["title"],"hint":hint,"kind":note["kind"]})
-}
-
-fn references_note(body: &str, id: &str) -> bool {
-    !id.is_empty()
-        && body.contains("[[")
-        && body.contains(id)
-        && extract_references(body).any(|r| r.syntax == LinkSyntax::Wiki && r.target == id)
+    json!({"id":note["id"],"rev":note["rev"],"icon":note["icon"],"title":note["title"],"hint":hint,"kind":note["kind"]})
 }
 
 impl Notes {
@@ -113,6 +105,8 @@ impl Notes {
     }
 
     pub(super) fn dismiss(&mut self, ctx: &mut Ctx) {
+        self.new_table = None;
+        self.links.dismiss();
         self.drawer = Drawer::None;
         self.items.clear();
         self.reference_options.clear();
@@ -203,6 +197,7 @@ impl Notes {
     fn drawer(&mut self, ctx: &mut Ctx, kind: Drawer) -> Result<()> {
         self.dismiss(ctx);
         match kind {
+            Drawer::More => self.refresh_template_menu(ctx),
             Drawer::Details => self.details(ctx),
             Drawer::History => {
                 self.save(ctx, false)?;
@@ -248,34 +243,16 @@ impl Notes {
                     }
                 }
             }
-            Drawer::Backlinks => {
-                self.save(ctx, false)?;
-                ensure!(!self.id().is_empty(), "先保存笔记即可查看反链");
-                let notes = ctx.call(json!({"op":"list","kind":"note"}))?;
-                for note in notes.as_array().context("无法获取引用来源")? {
-                    if s(note, "id") != self.id()
-                        && note["locked"] != true
-                        && note["deleted"] != true
-                        && note["conflict"] != true
-                        && references_note(s(note, "body"), self.id())
-                    {
-                        let hint = if s(note, "date").is_empty() {
-                            s(note, "path")
-                        } else {
-                            s(note, "date")
-                        };
-                        self.items.push(display_note(note, hint));
-                    }
-                }
-            }
+            Drawer::Backlinks => self.load_links(ctx)?,
             Drawer::References | Drawer::Insert => {
                 let tables = kind == Drawer::Insert;
                 let req = if tables {
                     json!({"op":"tables"})
                 } else {
-                    json!({"op":"list","kind":"note"})
+                    json!({"op":"sidebar"})
                 };
                 let rows = match ctx.call(req) {
+                    Ok(mut tree) if !tables => tree["notes"].take(),
                     Ok(rows) => rows,
                     Err(_) if tables => {
                         // 普通 Markdown 插入不依赖数据表服务。
@@ -293,7 +270,7 @@ impl Notes {
                     {
                         continue;
                     }
-                    if tables && item["kind"] == "table" {
+                    if tables && item["kind"] == "table" && item["id"] != "ledger" {
                         self.items.push(display_note(item, "数据表"));
                     } else if !tables && item["kind"] == "note" {
                         let hint = if s(item, "path").is_empty() {
@@ -318,10 +295,14 @@ impl Notes {
 
     /// 本篇未变也可能有其他记录被加锁或删除，不能复用浮层出现前的标题和引用目标。
     pub(super) fn refresh_drawer(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.new_table.is_some() {
+            return Ok(());
+        }
         let kind = self.drawer;
         if matches!(
             kind,
-            Drawer::Review
+            Drawer::More
+                | Drawer::Review
                 | Drawer::References
                 | Drawer::Insert
                 | Drawer::Backlinks
@@ -343,7 +324,8 @@ impl Notes {
         match self.drawer {
             Drawer::History => self.selected = Some(index),
             Drawer::Review | Drawer::Backlinks if internal_id(id) => {
-                ctx.go(Route::Note(id.to_owned()))
+                let target = self.checked_link(ctx, item)?;
+                ctx.go(Route::Note(s(&target, "id").to_owned()))
             }
             Drawer::Outline => {
                 let at = item["at"].as_u64().context("标题位置无效")? as usize;
@@ -351,14 +333,16 @@ impl Notes {
                 self.editor.jump(at);
             }
             Drawer::References | Drawer::Insert if internal_id(id) => {
-                let text = if item["kind"] == "table" {
-                    format!("![[table:{id}]]")
+                if item["kind"] == "table" {
+                    let id = id.to_owned();
+                    self.dismiss(ctx);
+                    self.insert_reference(&id);
                 } else {
-                    let title = s(item, "title").replace(['[', ']', '|', '\n', '\r'], " ");
-                    format!("[[{id}|{title}]]")
-                };
-                self.dismiss(ctx);
-                self.editor.insert(&text);
+                    let target = self.checked_link(ctx, item)?;
+                    let link = self.reference_text(&target)?;
+                    self.dismiss(ctx);
+                    self.editor.insert(&link);
+                }
             }
             Drawer::Attachments => self.export_asset(ctx, id)?,
             _ => bail!("此条目无法打开"),
@@ -456,6 +440,9 @@ impl Notes {
                 }
             }
             "paste" => self.paste_clipboard(ctx)?,
+            _ if command.starts_with("openCard:") || command.starts_with("unlinkCard:") => {
+                self.card_action(ctx, command)?;
+            }
             "reference" => self.drawer(ctx, Drawer::References)?,
             "format" => self.drawer(ctx, Drawer::Format)?,
             "insert" => self.drawer(ctx, Drawer::Insert)?,
@@ -510,6 +497,7 @@ impl Notes {
             }
             "close" => self.dismiss(ctx),
             "more" => self.drawer(ctx, Drawer::More)?,
+            "toggleDailyTemplate" => self.toggle_daily_template(ctx)?,
             "editTitle" if self.drawer == Drawer::None => self.edit_title(ctx),
             "pickIcon" if matches!(self.drawer, Drawer::None | Drawer::Details) => {
                 let icon = if self.drawer == Drawer::Details {
@@ -523,9 +511,16 @@ impl Notes {
                 self.open_parent(ctx, action["parent:".len()..].parse()?)?;
             }
             "insert" => self.drawer(ctx, Drawer::Insert)?,
+            _ if self.drawer == Drawer::Insert && action.starts_with("tableSize:") => {
+                self.table_size.adjust(action);
+            }
             "date" => ctx.go(Route::Calendar),
             "newTable" if self.drawer == Drawer::Insert => {
-                ctx.go(Route::Table(String::new()));
+                self.start_table(ctx)?;
+            }
+            "tableCreate" if self.drawer == Drawer::Insert => self.create_table(ctx)?,
+            "tableList" | "tableMoney" if self.new_table.is_some() => {
+                self.choose_table(ctx, action == "tableMoney");
             }
             "save" => self.save(ctx, false)?,
             "saveCopy" if self.drawer == Drawer::SaveFailed => self.save(ctx, true)?,
@@ -556,6 +551,12 @@ impl Notes {
                 )?;
             }
             "review" => self.drawer(ctx, Drawer::Review)?,
+            "insertLedger"
+                if self.drawer == Drawer::Insert && self.new_table.is_none() && !self.locked() =>
+            {
+                self.dismiss(ctx);
+                self.insert_reference("ledger");
+            }
             "ledger" if self.locked() => ctx.toast("加锁笔记无法关联新账目"),
             "ledger" if !matches!(self.drawer, Drawer::None | Drawer::More | Drawer::Insert) => {
                 ctx.toast("请先完成当前操作，再关联账目");
@@ -575,6 +576,7 @@ impl Notes {
             "outline" => self.drawer(ctx, Drawer::Outline)?,
             "references" => self.drawer(ctx, Drawer::References)?,
             "backlinks" => self.drawer(ctx, Drawer::Backlinks)?,
+            "linksIn" | "linksOut" => self.show_direction(action == "linksOut"),
             "attachments" => self.drawer(ctx, Drawer::Attachments)?,
             "attach" => {
                 if let Some(path) = rfd::FileDialog::new().set_title("添加本机附件").pick_file()
@@ -613,6 +615,7 @@ impl Notes {
     pub(super) fn submit(&mut self, ctx: &mut Ctx, id: &str) -> Result<()> {
         match (self.drawer, id) {
             (Drawer::Details, _) => self.apply_details(ctx)?,
+            (Drawer::Insert, "tableName") => self.create_table(ctx)?,
             (Drawer::References, "refQuery") if !self.items.is_empty() => self.pick(ctx, 0)?,
             (Drawer::Protect | Drawer::ProtectCopy, "setPassword") => ctx.focus("repeatPassword"),
             (Drawer::Protect | Drawer::ProtectCopy, "repeatPassword") => {
@@ -662,10 +665,8 @@ impl Notes {
                 self.export_asset(ctx, id)?;
             } else if let Some(id) = link.strip_prefix("table:").filter(|id| internal_id(id)) {
                 ctx.go(Route::Table(id.to_owned()));
-            } else if internal_id(&link) {
-                ctx.go(Route::Note(link));
             } else {
-                ctx.toast("外部链接默认不打开");
+                self.open_link(ctx, &link)?;
             }
             return Ok(());
         }
@@ -707,6 +708,33 @@ impl Notes {
             return Ok(());
         }
         if self.drawer != Drawer::None {
+            if self.drawer == Drawer::Backlinks {
+                match key {
+                    Key::Named(NamedKey::ArrowLeft) => self.show_direction(false),
+                    Key::Named(NamedKey::ArrowRight) => self.show_direction(true),
+                    Key::Named(NamedKey::ArrowDown | NamedKey::ArrowUp)
+                        if !self.items.is_empty() =>
+                    {
+                        let count = self.items.len();
+                        let next = if *key == Key::Named(NamedKey::ArrowDown) {
+                            self.selected.map_or(0, |i| (i + 1) % count)
+                        } else {
+                            self.selected.map_or(count - 1, |i| (i + count - 1) % count)
+                        };
+                        self.selected = Some(next);
+                        self.offset = self
+                            .offset
+                            .min(next)
+                            .max((next + 1).saturating_sub(self.page_size.max(1)));
+                    }
+                    Key::Named(NamedKey::Enter) => {
+                        if let Some(i) = self.selected {
+                            self.pick(ctx, i)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
             if matches!(key, Key::Named(NamedKey::Escape)) {
                 self.dismiss(ctx);
             }
@@ -740,14 +768,6 @@ impl Notes {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn backlinks_are_wiki_references_outside_code() {
-        assert!(references_note("参考 [[N1|示例]]", "N1"));
-        assert!(!references_note("参考 [[N10|示例]]", "N1"));
-        assert!(!references_note("`[[N1]]`", "N1"));
-        assert!(!references_note("~~~\n[[N1]]\n~~~", "N1"));
-    }
 
     #[test]
     fn link_targets_have_no_path_or_url_equivalents() {

@@ -3,7 +3,7 @@ use super::*;
 use anyhow::ensure;
 use uuid::Uuid;
 
-fn metadata(ctx: &mut Ctx, id: &str) -> Result<Value> {
+pub(super) fn metadata(ctx: &mut Ctx, id: &str) -> Result<Value> {
     let item = ctx
         .call(json!({"op":"metadata","id":id}))
         .context("无法核对笔记版本")?;
@@ -107,6 +107,9 @@ impl Notes {
             }
             _ => bail!("无效的笔记入口"),
         }
+        if self.id().is_empty() && !self.date().is_empty() {
+            self.preview_daily_template(ctx);
+        }
         Ok(())
     }
 
@@ -170,7 +173,7 @@ impl Notes {
         if !self.dirty() || self.retained_id.is_some() {
             return Ok(());
         }
-        if self.id().is_empty() && self.editor.text().is_empty() {
+        if self.id().is_empty() && (self.editor.text().is_empty() || self.unchanged_template(ctx)) {
             let mut blank = empty(self.note["date"].as_str().map(str::to_owned));
             blank["path"] = json!(self.draft_path);
             if !self.draft_parent_rev.is_empty() {
@@ -196,19 +199,28 @@ impl Notes {
         } else {
             self.prepare_create(&mut req, copy);
         }
-        let save_result = ctx.call(req).and_then(|n| {
-            validate(&n, if copy { "" } else { self.id() }, self.locked())?;
-            ensure!(s(&n, "body") == self.editor.text(), "笔记内容回执不完整");
-            Ok(n)
-        });
+        let save_result = self
+            .check_template_save(ctx, copy)
+            .and_then(|()| ctx.call(req))
+            .and_then(|n| {
+                validate(&n, if copy { "" } else { self.id() }, self.locked())?;
+                ensure!(s(&n, "body") == self.editor.text(), "笔记内容回执不完整");
+                Ok(n)
+            });
         match save_result {
             Ok(mut note) => {
                 if let Some(fields) = note.as_object_mut() {
                     fields.remove("body");
                 }
+                if !copy {
+                    self.links_saved(ctx, &note);
+                }
                 let created = copy || self.id().is_empty();
                 self.note = note;
                 if created {
+                    if self.template_preview() {
+                        self.template = template::DailyTemplate::None;
+                    }
                     self.draft_parent_rev.clear();
                     self.refresh_parents(ctx);
                 }
@@ -242,11 +254,15 @@ impl Notes {
         }
         if !self.dirty() {
             if self.drawer == Drawer::None
-                && !self.id().is_empty()
+                && (!self.id().is_empty() || self.template_preview())
                 && self.last_sync != ctx.status["lastSync"]
             {
                 self.refresh_clean(ctx)?;
             }
+            return Ok(());
+        }
+        // 模板首次写入需在同步完成后重新核对来源和日期，暂缓自动保存。
+        if self.template_preview() && ctx.status["syncing"] == true {
             return Ok(());
         }
         // 解锁单篇需进行口令派生。连续输入时推迟计算，离开和手动保存仍立即落盘。
@@ -259,6 +275,10 @@ impl Notes {
     }
 
     pub(super) fn refresh_clean(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.template_preview() {
+            self.preview_daily_template(ctx);
+            return Ok(());
+        }
         let id = self.id().to_owned();
         let current = match metadata(ctx, &id) {
             Ok(head) => head,
@@ -288,6 +308,9 @@ impl Notes {
 
     pub(super) fn begin(&mut self, ctx: &mut Ctx, command: Operation, req: Value) -> Result<()> {
         ensure!(self.pending.is_none(), "请稍等，正在处理上一项操作");
+        if matches!(command, Operation::CreateProtected) {
+            self.check_template_save(ctx, false)?;
+        }
         let pending = Pending {
             token: format!("note-{}", Uuid::new_v4()),
             id: self

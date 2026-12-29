@@ -113,5 +113,6 @@ impl Notes {
         } else if !self.date().is_empty() && s(&self.note, "path").is_empty() {
             req["diaryTree"] = json!(true);
         }
+        self.bind_template(req, copy);
     }
 }
