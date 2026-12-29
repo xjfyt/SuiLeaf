@@ -3714,12 +3714,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "suileaf-cli"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "suileaf-core",
+ "suileaf-store",
+ "tempfile",
+ "zeroize",
+]
+
+[[package]]
 name = "suileaf-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
  "chrono",
+ "percent-encoding",
+ "plinth-markdown",
  "serde_json",
  "sha2 0.10.9",
  "suileaf-backup",

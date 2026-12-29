@@ -1,0 +1,16 @@
+[package]
+name = "suileaf-cli"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+suileaf-core = { path = "../suileaf-core" }
+suileaf-store = { path = "../suileaf-store" }
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
