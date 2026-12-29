@@ -350,6 +350,10 @@ enum Task {
 }
 
 impl Recovery {
+    pub(super) fn previewing(&self) -> bool {
+        self.active.is_some()
+    }
+
     fn begin(&mut self, ctx: &mut Ctx, task: Task, req: Value) -> Result<()> {
         let token = format!("recovery.{}", uuid::Uuid::new_v4());
         ctx.start(&token, req)?;

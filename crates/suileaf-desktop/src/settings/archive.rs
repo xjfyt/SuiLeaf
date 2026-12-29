@@ -64,6 +64,10 @@ fn restore_request(path: &str, password: &str, recovery: Option<(&str, &str)>) -
 }
 
 impl Archive {
+    pub(super) fn has_destination(&self) -> bool {
+        self.path.is_some()
+    }
+
     fn select(&mut self, export: bool) -> Result<()> {
         let title = if export {
             "选择明文导出文件夹"
@@ -329,8 +333,8 @@ impl Panel for Archive {
             Input::Action(id) if self.restore => match id.as_str() {
                 "backup.pick" => {
                     if let Some(file) = FileDialog::new()
-                        .set_title("选择岁笺加密备份")
-                        .add_filter("岁笺备份", &["suileaf"])
+                        .set_title("选择加密备份")
+                        .add_filter("加密备份", &["suileaf"])
                         .pick_file()
                     {
                         self.input_file(ctx, file)?;

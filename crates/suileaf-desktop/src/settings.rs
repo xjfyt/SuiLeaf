@@ -1,19 +1,22 @@
 //! 设置面板。新设备只允许进入空库恢复，两种恢复途径均由用户主动触发。
-//! 切换标签时清空口令与预检状态，不把上一页的结果复用到另一批数据。
+//! 切换分类时清空口令与预检状态，不把上一页的结果复用到另一批数据。
 
 mod appearance;
 mod archive;
 mod cloud;
+#[cfg(test)]
+mod layout_tests;
 mod migration;
 mod recovery;
 
-use crate::theme;
 use crate::ui::*;
+use crate::{navigation, theme};
 use appearance::Appearance;
 use archive::Archive;
 use cloud::Cloud;
 use migration::Migration;
 use recovery::Recovery;
+use winit::keyboard::{Key, NamedKey};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Tab {
@@ -50,6 +53,13 @@ impl Tab {
         if self.bootstrap() { RECOVER } else { MANAGE }
     }
 
+    fn index(self) -> usize {
+        self.tabs()
+            .iter()
+            .position(|(tab, _, _)| *tab == self)
+            .expect("设置页须有对应的导航项")
+    }
+
     fn icon(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
@@ -79,42 +89,49 @@ fn badge(ui: &mut Ui<'_, '_>, r: Rect, icon: &str, color: Color) {
     ui.icon(r.inset(r.w * 0.22, r.h * 0.22), icon, color);
 }
 
-fn segments(ui: &mut Ui<'_, '_>, r: Rect, current: Tab) {
-    let tabs = current.tabs();
-    ui.glass(r, r.h / 2.);
-    // 让每个分段的文字两侧留白相同，短标签让出空间给“备份与导出”。
-    let captions: f32 = tabs.iter().map(|(_, _, s)| ui.width(s, 14.)).sum();
-    let extra = (r.w - 6. - captions) / tabs.len() as f32;
-    let mut left = r.x + 4.;
-    for &(tab, id, label) in tabs {
-        let selected = current == tab;
-        let text_width = ui.width(label, 14.);
-        let cell = Rect::new(left, r.y + 4., text_width + extra - 2., r.h - 8.);
-        left = cell.right() + 2.;
-        icon_pill(ui, cell, id, tab.icon(), label, selected);
+/// 复用笔记树的窗口材质和边距，左上角为系统窗口按钮留出空间。
+fn sidebar(ui: &mut Ui<'_, '_>, r: Rect, current: Tab) {
+    navigation::backdrop(ui, r);
+    let section = if current.bootstrap() {
+        "恢复笔记库"
+    } else {
+        "设置"
+    };
+    ui.bold(
+        Rect::new(r.x + 21., r.y + 48., r.w - 36., 34.),
+        section,
+        19.,
+        theme::ink(),
+    );
+    let list = current.tabs();
+    let step = ((r.h - 110.) / list.len() as f32).clamp(32., 41.);
+    for (i, &(tab, id, label)) in list.iter().enumerate() {
+        let cell = Rect::new(r.x + 9., r.y + 94. + step * i as f32, r.w - 18., step - 4.);
+        let selected = tab == current;
+        ui.pill(cell, id, "", selected);
+        let icon = Rect::new(cell.x + 12., cell.y + (cell.h - 19.) / 2., 19., 19.);
+        let color = if selected || ui.hover(cell) {
+            theme::accent()
+        } else {
+            theme::ink()
+        };
+        ui.icon(icon, tab.icon(), color);
+        let text = Rect::new(cell.x + 41., cell.y, cell.w - 46., cell.h);
+        if selected {
+            ui.bold(text, label, 14., color);
+        } else {
+            ui.label(text, label, 14., color);
+        }
     }
 }
 
-fn icon_pill(ui: &mut Ui<'_, '_>, cell: Rect, id: &str, icon: &str, label: &str, selected: bool) {
-    let text_width = ui.width(label, 14.);
-    ui.pill(cell, id, "", selected);
-    let color = if selected || ui.hover(cell) {
-        theme::accent()
+fn back(ctx: &mut Ctx, bootstrap: bool) {
+    let route = if bootstrap {
+        Route::Lock
     } else {
-        theme::muted()
+        ctx.return_note.clone().map_or(Route::Today, Route::Note)
     };
-    let x = cell.x + (cell.w - text_width - 25.) / 2.;
-    ui.icon(
-        Rect::new(x, cell.y + (cell.h - 18.) / 2., 18., 18.),
-        icon,
-        color,
-    );
-    let caption = Rect::new(x + 25., cell.y, text_width + 6., cell.h);
-    if selected {
-        ui.bold(caption, label, 14., color);
-    } else {
-        ui.label(caption, label, 14., color);
-    }
+    ctx.go(route);
 }
 
 #[derive(Default)]
@@ -135,6 +152,26 @@ impl Settings {
             Tab::Archive | Tab::RestoreLocal => &mut self.archive,
             Tab::Migration => &mut self.migration,
             Tab::Trash | Tab::Conflicts => &mut self.recovery,
+        }
+    }
+
+    fn select(&mut self, ctx: &mut Ctx, next: Tab) -> Result<()> {
+        if self.tab != next {
+            self.active().leave(ctx)?;
+            self.open(ctx, next)?;
+        } else {
+            ctx.focus("");
+        }
+        Ok(())
+    }
+
+    fn detail_open(&self) -> bool {
+        match self.tab {
+            Tab::Appearance | Tab::RestoreCloud | Tab::RestoreLocal => false,
+            Tab::Archive => self.archive.has_destination(),
+            Tab::Cloud => self.cloud.disconnecting(),
+            Tab::Migration => self.migration.confirming(),
+            Tab::Conflicts | Tab::Trash => self.recovery.previewing(),
         }
     }
 
@@ -170,27 +207,46 @@ impl Panel for Settings {
     }
 
     fn event(&mut self, ctx: &mut Ctx, input: Input) -> Result<()> {
-        // 预览可能连续读取多个分支，最后一个回执到达前不切换标签。
+        // 预览可能连续读取多个分支，最后一个回执到达前不切换分类。
         if ctx.busy() {
             return Ok(());
         }
         if let Input::Action(id) = &input {
-            if (id == "prefs.back" && self.tab.bootstrap())
-                || (id == "prefs.lock" && !self.tab.bootstrap())
-            {
+            if id == "prefs.lock" && !self.tab.bootstrap() {
                 ctx.go(Route::Lock);
                 return Ok(());
             }
-            if id == "prefs.close" && !self.tab.bootstrap() {
-                ctx.go(Route::Today);
+            let bootstrap = self.tab.bootstrap();
+            if (bootstrap && id == "prefs.back") || (!bootstrap && id == "prefs.close") {
+                back(ctx, bootstrap);
                 return Ok(());
             }
             if let Some(&(next, _, _)) = self.tab.tabs().iter().find(|(_, key, _)| id == *key) {
-                if self.tab != next {
-                    self.active().leave(ctx)?;
-                    self.open(ctx, next)?;
+                return self.select(ctx, next);
+            }
+        }
+        // 输入框、导入确认和冲突详情先处理自己的按键，防止方向键意外丢弃草稿。
+        if let Input::Key(Key::Named(key), mods) = &input
+            && mods.is_empty()
+            && !self.detail_open()
+        {
+            if *key == NamedKey::Escape {
+                if ctx.form.active() {
+                    ctx.focus("");
+                } else {
+                    back(ctx, self.tab.bootstrap());
                 }
                 return Ok(());
+            }
+            if !ctx.form.active() && matches!(key, NamedKey::ArrowUp | NamedKey::ArrowDown) {
+                let tabs = self.tab.tabs();
+                let at = self.tab.index();
+                let next = if *key == NamedKey::ArrowUp {
+                    at.saturating_sub(1)
+                } else {
+                    (at + 1).min(tabs.len() - 1)
+                };
+                return self.select(ctx, tabs[next].0);
             }
         }
         self.active().event(ctx, input)
@@ -198,43 +254,45 @@ impl Panel for Settings {
 
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let bootstrap = self.tab.bootstrap();
-        let width = (area.w - 80.).clamp(1., if bootstrap { 720. } else { 888. });
-        let left = area.x + (area.w - width) / 2.;
-        let top = area.y
-            + if bootstrap {
-                ((area.h - 654.) / 2.).max(0.)
-            } else {
-                0.
-            };
-        let title = if bootstrap {
-            "恢复岁笺笔记库"
-        } else {
-            "设置"
-        };
+        let mut rail = navigation::sidebar_rect(area);
+        // 极窄的离屏窗口仍为两列凭据表单保留至少 588 点。
+        rail.w = rail.w.min((area.right() - rail.x - 612.).max(146.));
+        sidebar(ui, rail, self.tab);
+        let available = area.right() - rail.right();
+        let padding = ((available - 588.) / 2.).clamp(12., 40.);
+        let width = (available - 2. * padding).clamp(1., if bootstrap { 720. } else { 888. });
+        let left = rail.right() + (available - width) / 2.;
+        let title = self.tab.tabs()[self.tab.index()].2;
         ui.bold(
-            Rect::new(left + 2., top + 15., width - 142., 35.),
+            Rect::new(left + 2., area.y + 20., width - 214., 36.),
             title,
-            24.,
+            23.,
             theme::ink(),
         );
-        let right = Rect::new(left + width - 118., top + 15., 118., 35.);
+        let right = Rect::new(left + width - 112., area.y + 20., 112., 36.);
         if bootstrap {
             ui.button(right, "prefs.back", "返回欢迎页");
         } else {
-            let lock = Rect::new(right.x - 102., right.y, 90., right.h);
+            let lock = Rect::new(right.x - 96., right.y, 84., right.h);
             ui.glass(lock, lock.h / 2.);
-            icon_pill(ui, lock, "prefs.lock", "lock", "锁定", false);
+            ui.pill(lock, "prefs.lock", "", false);
+            let ink = if ui.hover(lock) {
+                theme::accent()
+            } else {
+                theme::ink()
+            };
+            ui.icon(Rect::new(lock.x + 15., lock.y + 9., 18., 18.), "lock", ink);
+            ui.label(
+                Rect::new(lock.x + 39., lock.y, 36., lock.h),
+                "锁定",
+                14.,
+                ink,
+            );
             ui.button(right, "prefs.close", "返回笔记");
         }
-        segments(ui, Rect::new(left, top + 60., width, 44.), self.tab);
         self.active().draw(
             ui,
-            Rect::new(
-                left,
-                top + 122.,
-                width,
-                (area.bottom() - top - 152.).max(0.),
-            ),
+            Rect::new(left, area.y + 76., width, (area.h - 106.).max(0.)),
         );
     }
 }
@@ -286,7 +344,7 @@ mod tests {
     }
 
     #[test]
-    fn segmented_settings_and_new_device_forms_fit_the_smallest_window() -> Result<()> {
+    fn vertical_settings_and_new_device_forms_fit_the_smallest_window() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut ctx = Ctx::new(root.path().join("synthetic"))?;
         let mut settings = Settings::default();
@@ -351,6 +409,67 @@ mod tests {
             ],
             7,
         )
+    }
+
+    #[test]
+    fn settings_keep_authorization_checks_without_the_document_tree() {
+        for route in [Route::Settings, Route::Conflicts, Route::Trash] {
+            assert!(!route.full());
+            assert!(!route.has_tree());
+        }
+        assert!(Route::Today.has_tree());
+        assert!(!Route::Lock.has_tree());
+        assert!(!Route::Bootstrap.has_tree());
+    }
+
+    fn key(key: NamedKey) -> Input {
+        Input::Key(Key::Named(key), Default::default())
+    }
+
+    #[test]
+    fn menu_keys_leave_field_contents_alone_and_return_to_the_open_note() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
+        ctx.return_note = Some("source".into());
+        let mut settings = Settings::default();
+        settings.enter(&mut ctx, Route::Settings)?;
+        settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
+        assert!(settings.tab == Tab::Appearance);
+        settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
+        assert!(settings.tab == Tab::Cloud);
+        ctx.set("s3.secret", "test-only");
+        ctx.focus("s3.secret");
+        settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
+        assert!(settings.tab == Tab::Cloud);
+        settings.event(&mut ctx, key(NamedKey::Escape))?;
+        assert!(!ctx.form.active() && ctx.next.is_none());
+        assert_eq!(ctx.field("s3.secret"), "test-only");
+        settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
+        assert!(settings.tab == Tab::Appearance && ctx.field("s3.secret").is_empty());
+        settings.event(&mut ctx, key(NamedKey::Escape))?;
+        assert_eq!(ctx.next.take(), Some(Route::Note("source".into())));
+        settings.event(&mut ctx, Input::Action("prefs.close".into()))?;
+        assert_eq!(ctx.next.take(), Some(Route::Note("source".into())));
+        Ok(())
+    }
+
+    #[test]
+    fn new_device_keys_stay_within_recovery_routes() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
+        let mut settings = Settings::default();
+        settings.enter(&mut ctx, Route::Bootstrap)?;
+        settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
+        settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
+        assert!(settings.tab == Tab::RestoreCloud);
+        settings.event(&mut ctx, Input::Action("prefs.appearance".into()))?;
+        settings.event(&mut ctx, Input::Action("prefs.close".into()))?;
+        assert!(settings.tab == Tab::RestoreCloud && ctx.next.is_none());
+        settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
+        assert!(settings.tab == Tab::RestoreLocal);
+        settings.event(&mut ctx, key(NamedKey::Escape))?;
+        assert_eq!(ctx.next.take(), Some(Route::Lock));
+        Ok(())
     }
 
     #[test]

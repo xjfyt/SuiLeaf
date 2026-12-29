@@ -50,7 +50,7 @@ fn overview(status: &Value) -> (String, String, Color) {
     if status["configured"] != true {
         return (
             "仅在本机保存".into(),
-            "请为岁笺分配独立的 S3 存储前缀，避免与现有目录混用。".into(),
+            "请为当前笔记库分配独立的 S3 存储前缀，避免与现有目录混用。".into(),
             theme::ink(),
         );
     }
@@ -84,6 +84,10 @@ fn overview(status: &Value) -> (String, String, Color) {
 }
 
 impl Cloud {
+    pub(super) fn disconnecting(&self) -> bool {
+        self.forgetting
+    }
+
     fn reset(&mut self, ctx: &mut Ctx, restore: bool) -> Result<()> {
         *self = Self {
             restore,
@@ -256,6 +260,9 @@ impl Panel for Cloud {
         match input {
             Input::Action(id) => self.action(ctx, &id)?,
             Input::Done(op, reply) => self.completed(ctx, &op, reply)?,
+            Input::Key(winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape), _) => {
+                self.forgetting = false;
+            }
             Input::Change(id) => {
                 self.forgetting = false;
                 if KEYS.contains(&id.as_str()) {

@@ -24,9 +24,13 @@ fn page(settings: &mut Settings, ctx: &mut Ctx, group_link: &str) -> Result<Vec<
         group_link.to_string(),
     ];
     controls.extend(surface.tabs.iter().map(|key| format!("$field:{key}")));
+    let sidebar = surface
+        .hits
+        .rect_of(&"prefs.conflicts".to_owned())
+        .context("缺少侧栏的冲突入口")?;
     for id in controls {
         let r = surface.hits.rect_of(&id).context("缺少分支密码控件")?;
-        assert!(r.x >= 0. && r.y >= 122. && r.right() <= 767. && r.bottom() <= 616.);
+        assert!(r.x >= sidebar.right() && r.y >= 0. && r.right() <= 767. && r.bottom() <= 616.);
         assert!(r.h >= 28. && r.w >= 60.);
         assert_eq!(surface.hits.at(r.x + r.w / 2., r.y + r.h / 2.), Some(&id));
     }

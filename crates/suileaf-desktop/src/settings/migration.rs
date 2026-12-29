@@ -67,6 +67,10 @@ pub(super) struct Migration {
 }
 
 impl Migration {
+    pub(super) fn confirming(&self) -> bool {
+        self.stage == Stage::Confirm
+    }
+
     fn reset_report(&mut self) {
         self.stage = Stage::Selected;
         self.pending = None;
