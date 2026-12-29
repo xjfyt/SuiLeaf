@@ -63,8 +63,7 @@ fn tree_retains_empty_notebooks_without_exposing_private_data() -> Result<()> {
     assert_eq!(tree["notes"][0]["favorite"], true);
     assert_eq!(tree["notes"][0]["tags"][0], "周末");
     assert_eq!(tree["notes"][1]["locked"], true);
-    assert_eq!(tree["tables"][0]["id"], "ledger");
-    assert!(tree["tables"][0].get("columns").is_none());
+    assert_eq!(tree["tables"], json!([]));
     let renamed = app.call(
         json!({"op":"renameNotebook","path":"春日","newPath":"四季","rev":notebook["rev"]}),
     )?;
@@ -85,5 +84,121 @@ fn tree_retains_empty_notebooks_without_exposing_private_data() -> Result<()> {
         app.call(json!({"op":"sidebar"}))?["notebooks"][0]["path"],
         "四季"
     );
+    Ok(())
+}
+
+#[test]
+fn ledger_is_available_to_note_components_without_a_sidebar_entry() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Service::new(temp.path().join("vault"));
+    app.call(json!({"op":"openLocal"}))?;
+    assert_eq!(app.call(json!({"op":"sidebar"}))?["tables"], json!([]));
+    let ledger = app.call(json!({"op":"tables"}))?[0].clone();
+    assert_eq!(ledger["id"], "ledger");
+    app.call(json!({"op":"save", "kind":"table", "id":"ledger", "data":ledger}))?;
+    app.call(json!({"op":"save", "kind":"row", "data":{
+        "tableId":"ledger", "date":"2032-02-29", "amount":"4.00",
+        "currency":"CNY","direction":"expense","category":"合成示例"
+    }}))?;
+    let custom = app.call(json!({"op":"save", "kind":"table", "data":{
+        "title":"收支流水", "columns":[{"id":"day","name":"日期","kind":"date"}]
+    }}))?;
+    let tree = app.call(json!({"op":"sidebar"}))?;
+    assert_eq!(tree["tables"].as_array().unwrap().len(), 1);
+    assert_eq!(tree["tables"][0]["id"], custom["id"]);
+    assert!(tree["tables"][0].get("columns").is_none());
+    let totals = app.call(json!({"op":"query","tableId":"ledger"}))?;
+    assert_eq!(totals["ledger"]["CNY"]["expense"], "4.00");
+    Ok(())
+}
+
+#[test]
+fn notebook_icons_validate_scope_identity_emoji_and_current_revision() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Service::new(temp.path().join("vault"));
+    let status = app.call(json!({"op":"openLocal"}))?;
+    let book = app.call(json!({"op":"createNotebook","path":"日记"}))?;
+    let edit = json!({
+        "op":"setNotebookIcon", "vaultId":status["vaultId"],
+        "path":"日记", "rev":book["rev"], "icon":"👩🏻‍🌾"
+    });
+    for (key, bad) in [
+        ("icon", json!(false)),
+        ("icon", json!("📚📕")),
+        ("icon", json!("1f331")),
+        ("icon", json!(" 图 ")),
+        ("icon", json!("../icon.svg")),
+        ("icon", json!("")),
+        ("path", json!("新名")),
+        ("rev", json!("")),
+        ("rev", json!(null)),
+        ("vaultId", json!("other")),
+    ] {
+        let mut invalid = edit.clone();
+        invalid[key] = bad;
+        assert!(app.call(invalid).is_err(), "{key}");
+    }
+    for key in ["icon", "rev"] {
+        let mut invalid = edit.clone();
+        invalid.as_object_mut().unwrap().remove(key);
+        assert!(app.call(invalid).is_err());
+    }
+    assert_eq!(app.call(json!({"op":"status"}))?["pending"], 1);
+    let updated = app.call(edit.clone())?;
+    assert_eq!(updated["id"], book["id"]);
+    assert_ne!(updated["rev"], book["rev"]);
+    assert_eq!(updated["icon"], edit["icon"]);
+    assert!(app.call(edit.clone()).is_err());
+    assert_eq!(app.call(json!({"op":"sidebar"}))?["notebooks"][0], updated);
+    let renamed = app.call(json!({
+        "op":"renameNotebook","path":"日记","rev":updated["rev"],"newPath":"日常"
+    }))?;
+    assert_eq!(renamed["icon"], edit["icon"]);
+    app.call(json!({"op":"lock"}))?;
+    assert!(app.call(edit).is_err());
+    app.call(json!({"op":"openLocal"}))?;
+    assert_eq!(app.call(json!({"op":"notebooks"}))?[0]["icon"], "👩🏻‍🌾");
+    let restored = app.call(json!({
+        "op":"setNotebookIcon","path":"日常","rev":renamed["rev"],"icon":null
+    }))?;
+    assert_eq!(restored["id"], book["id"]);
+    assert!(restored.get("icon").is_none());
+    let again = app.call(json!({
+        "op":"setNotebookIcon","path":"日常","rev":restored["rev"],"icon":null
+    }))?;
+    assert_eq!(restored, again);
+    Ok(())
+}
+
+#[test]
+fn implicit_directories_can_be_pinned_without_touching_their_documents() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Service::new(temp.path().join("vault"));
+    app.call(json!({"op":"openLocal"}))?;
+    let note = app.call(json!({
+        "op":"save", "kind":"note","data":{"title":"样例","path":"作品/手工"}
+    }))?;
+    app.call(json!({
+        "op":"save", "kind":"note", "password":Uuid::new_v4().to_string(),
+        "data":{"title":"不可见", "path":"私人"}
+    }))?;
+    let edit = json!({"op":"setNotebookIcon","path":"作品","rev":null,"icon":"🎨"});
+    for path in ["私", "私人", "作", "并不存在", "作品/.."] {
+        let mut missing = edit.clone();
+        missing["path"] = json!(path);
+        assert!(app.call(missing).is_err());
+    }
+    let mut clear = edit.clone();
+    clear["icon"] = json!(null);
+    app.call(clear)?;
+    assert_eq!(app.call(json!({"op":"notebooks"}))?, json!([]));
+    let pinned = app.call(edit.clone())?;
+    assert_eq!(pinned["path"], "作品");
+    assert_eq!(pinned["icon"], "🎨");
+    assert!(pinned["rev"].is_string());
+    assert_eq!(app.call(json!({"op":"status"}))?["pending"], 3);
+    assert!(app.call(edit).is_err());
+    let current = app.call(json!({"op":"get","id":note["id"]}))?;
+    assert_eq!(current, note);
     Ok(())
 }

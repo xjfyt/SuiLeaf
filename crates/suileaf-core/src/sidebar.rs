@@ -1,8 +1,8 @@
 //! Read a single snapshot of the user's notebook tree. Never send the full
 //! document, table rows, ownership graph or certificates to the sidebar.
-use super::records::{readable, table_list};
+use super::records::readable;
 use super::text;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use suileaf_store::{Vault, project_note_tree};
 
@@ -21,7 +21,7 @@ fn display_icon(item: &mut Value) {
     }
 }
 
-fn navigation_fields(item: &mut Value) {
+pub(super) fn navigation_fields(item: &mut Value) {
     display_icon(item);
     if let Some(fields) = item.as_object_mut() {
         fields.remove("siyuanId");
@@ -29,7 +29,7 @@ fn navigation_fields(item: &mut Value) {
     }
 }
 
-fn brief(mut item: Value) -> Value {
+pub(super) fn brief(mut item: Value) -> Value {
     let private = !readable(&item);
     let mut result = json!({});
     for key in ["id", "kind", "rev", "locked", "conflict", "deleted"] {
@@ -83,10 +83,20 @@ fn brief(mut item: Value) -> Value {
     result
 }
 
+fn notebook_emoji(icon: &str) -> bool {
+    super::siyuan_emoji(icon).as_deref() == Some(icon)
+}
+
 fn notebooks(vault: &Vault) -> Result<Value> {
     let mut list = Vec::new();
-    vault.visit_kind("notebook", |item| {
+    vault.visit_kind("notebook", |mut item| {
         if readable(&item) {
+            // 只向界面传递当前端能识别的单个表情。保留未来版本的原始修订。
+            if item["icon"].as_str().is_some_and(|s| !notebook_emoji(s))
+                && let Some(fields) = item.as_object_mut()
+            {
+                fields.remove("icon");
+            }
             list.push(brief(item))
         }
     })?;
@@ -113,6 +123,24 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
         "createNotebook" => vault
             .create_notebook(text(req, "path")?)
             .context("无法新建笔记本，请检查名称或同名笔记本"),
+        "setNotebookIcon" => {
+            if let Some(id) = req.get("vaultId") {
+                ensure!(id == vault.vault_id(), "笔记库已切换，请重新选择图标");
+            }
+            let rev = match req.get("rev") {
+                Some(Value::Null) => None,
+                Some(Value::String(r)) if !r.is_empty() => Some(r.as_str()),
+                _ => bail!("笔记本修订号无效，请刷新目录"),
+            };
+            let icon = match req.get("icon") {
+                Some(Value::Null) => None,
+                Some(Value::String(s)) if notebook_emoji(s) => Some(s.as_str()),
+                _ => bail!("请选择单个表情，或恢复默认图标"),
+            };
+            vault
+                .set_notebook_icon(text(req, "path")?, rev, icon)
+                .context("无法更换笔记本图标，请刷新目录后重试")
+        }
         "renameNotebook" => vault
             .rename_notebook(text(req, "path")?, text(req, "newPath")?, text(req, "rev")?)
             .context("无法重命名笔记本，请刷新并检查名称、版本及同名目录"),
@@ -126,7 +154,13 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
             project_note_tree(&mut notes);
             notes.iter_mut().for_each(navigation_fields);
             notes.sort_by(|a, b| b["updatedAt"].as_str().cmp(&a["updatedAt"].as_str()));
-            let tables = table_list(vault)?.into_iter().map(brief).collect();
+            // 收支是笔记中的组件。即便用户改过内建表的视图，也不要把它列为独立文档。
+            let mut tables = Vec::new();
+            vault.visit_kind("table", |table| {
+                if table["id"] != "ledger" && readable(&table) {
+                    tables.push(brief(table));
+                }
+            })?;
             let mut result = json!({});
             result["notes"] = Value::Array(notes);
             result["tables"] = Value::Array(tables);
@@ -134,5 +168,16 @@ pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
             Ok(result)
         }),
         _ => anyhow::bail!("未知的笔记本操作"),
+    }
+}
+
+#[test]
+fn notebook_picker_emits_only_supported_icons() {
+    for (line, row) in include_str!("../../../assets/emoji.tsv")
+        .lines()
+        .enumerate()
+    {
+        let icon = row.split('\t').nth(1).expect("missing emoji");
+        assert!(notebook_emoji(icon), "unsupported icon at row {}", line + 1);
     }
 }

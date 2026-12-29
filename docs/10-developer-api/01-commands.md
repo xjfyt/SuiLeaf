@@ -14,7 +14,7 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 
 | 操作 | 参数 | 返回与约束 |
 | --- | --- | --- |
-| status | 无 | exists、unlocked、syncing、pending、conflicts、configured、autoSync、autoOpen、hasPassword、canRestore 和 vaultId。解锁后附 lastSync 和 syncError |
+| status | 无 | exists、unlocked、syncing、pending、conflicts、configured、autoSync、autoOpen、hasPassword、canRestore 和 vaultId。解锁后附 lastSync、syncError 和本机连接修订 syncRevision |
 | openLocal | 无 | 仅关闭状态且同步已停止时使用。首次在空目录建库并直接打开。已设密码且未授权的库维持关闭。读取返回状态的 unlocked 判断是否成功进入 |
 | verifyLocal | vaultId? | 对已打开的库重新核验本机授权，成功返回状态。适用于隐私遮挡期间保留未保存草稿的会话 |
 | setPassword | newPassword、password?、vaultId? | 新密码至少八个字符。首次设密返回状态和一次性 recoveryCode。已有密码须传原 password，改密后原恢复码有效。设密或改密均关闭直接打开 |
@@ -34,7 +34,7 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 
 默认空白库只有在没有修订记录及本机数据库设置时才可能返回 canRestore。宿主先确认没有未保存草稿，再显式调用 prepareRestore。服务在独占租约下复核条件，将原件保留在私有父目录的独立 `.empty-*` 目录，绝不覆盖已有目标。成功后按正常流程调用 restoreBackup 或 bootstrap。要放弃恢复可用 openLocal 新建空白库。prepareRestore 失败时服务尽可能保留或重新验证原会话，若原库已移走或无法验证，服务维持关闭。宿主须再次读取 status，无法读取时按锁定处理，禁止继续沿用旧页面上的解锁状态。
 
-未设密码时可在本机编辑、导入和明文导出。backup、configure 和 sync 需要先设定密码，避免生成无法在其他设备恢复的数据。相关用例见[访问命令回归](../../crates/suileaf-core/tests/access.rs)和[存储说明](../04-modules/01-storage.md)。
+未设密码时可在本机编辑、导入和明文导出。backup、configure、setAutoSync 和 sync 需要先设定密码，避免生成无法在其他设备恢复的数据。相关用例见[访问命令回归](../../crates/suileaf-core/tests/access.rs)和[存储说明](../04-modules/01-storage.md)。
 
 ## 三、版本与记录
 
@@ -49,14 +49,16 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | 操作 | 参数 | 行为 |
 | --- | --- | --- |
 | notebooks、createNotebook | 列举无需参数，创建传 path | 返回显式笔记本数组或新建记录。空本保留，旧文档隐式路径按 note.path 和 table.path 另行分组 |
+| setNotebookIcon | path、rev、icon、vaultId? | rev 传显式笔记本的当前修订，隐式分组须传 null。icon 传单个 Unicode 表情，恢复默认传 null。返回笔记本当前记录。建议携带打开选择器时的 vaultId，过期会话不写入 |
 | renameNotebook | path、newPath、rev | 核验原路径和版本，事务内移动可读子项。updated 含笔记本本身，skippedLocked、skippedConflicts、skippedDeleted 均为全库跳过计数 |
-| sidebar | 无 | 单一快照返回 notes、tables、notebooks。独立锁与冲突不返回标题或路径。可读笔记可带 parentId、icon。标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| sidebar | 无 | 单一快照返回 notes、tables、notebooks。内建 ledger 只由 tables 命令提供给笔记组件。独立锁与冲突不返回标题或路径。可读笔记本可带 icon，笔记还可带 parentId。标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
 | ancestors | id、path? | id 为直接父文档，返回根至该父项的导航摘要数组。可选 path 限制所属笔记本，无法访问的上级不进入结果 |
 | list | kind?、deletedOnly? | 当前记录数组。独立锁、冲突、删除和附件仅显示受限元数据 |
 | metadata | id | 读取最新修订和保护状态，不返回正文 |
 | overview | 无 | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
 | get、getRevision | id、password?，指定版本另传 rev、passwords? | 单个对象。独立锁必须验证单篇密码 |
 | save | kind、data、id?、rev?、password?、parentRev?、diaryTree? | note、row、table 或 asset。新记录可省略 id，缺少 rev 时不会覆盖已存在的对象 |
+| quickFind | vaultId、query、scope? | 快速搜索可读笔记。query 最多 1024 个 UTF-8 字节，空串返回该范围中最近修改的 80 篇。输入关键词后按标题、位置或标签、正文排序，同级内最近修改优先。scope 为 all、notes（无日期）、journal（有日期）或 favorite，默认 all。返回 id、rev、kind、title、date、path、updatedAt、icon、favorite 和可选内容的短摘 snippet，不返回正文或历史。选择前须重新核对当前库与修订 |
 | search | query、date?、path?、tag? | 可读笔记数组，支持子目录、标签和日期联合筛选 |
 | today | date | entries 同日多篇，anniversaries 往年同月同日。查询不建空文档 |
 | delete、history | id、password?，删除另传 rev | 软删除返回空对象。历史返回版本数组 |
@@ -75,6 +77,8 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 ```
 
 首次在上级文档下保存或改挂时，传入上级 `id` 到 `data.parentId`，其修订号放在请求顶层 `parentRev`。省略 `data.path` 时继承所属笔记本。已有文档还必须携带自己的 `id` 和 `rev`。普通编辑保持原父项，无需再传 `parentRev`。省略 `parentId` 或 `icon` 会保留旧值，传入空串或 null 可主动移除。单独更改子文档所属笔记本时，须显式解除父项或选择新笔记本内的有效目标。
+
+`setNotebookIcon` 核对路径、当前修订和可见范围。更换图标时不接受文件名、网址或思源编码文本。隐式目录首次设置图标会原子创建显式笔记本，返回 `id`、`kind`、`path`、`icon` 和 `rev`。恢复默认图标后省略 `icon`，不会删除已有笔记本。隐式目录的 `rev` 和 `icon` 都传 null 时不写入，仅返回 `kind`、`path` 和空的 `rev`。同步前请先[更新其他设备](../04-modules/01-storage.md)。
 
 `sidebar` 和 `overview` 只展示能够确认的父子关系。不可访问的父项不会让可见子文档消失。旧思源导入可能在 `path` 里包含祖先标题，目录会把它转换为所属笔记本。可核实原路径时，`storedPath` 保留旧存储值。`sourcePath` 是原始导入层级。不要用导航快照覆盖原记录。编辑前始终通过 `get` 读取完整对象，核对修订后仅修改所需内容。
 
@@ -97,8 +101,9 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | importPreview、import | path、format，导入附 fingerprint | format 为 siyuan 或 markdown。确认预检报告后带回指纹，来源变化时拒绝。导入返回 imported、skipped、report |
 | backup、export | path | 指定不存在的备份文件或明文目录，均返回结果报告。同步中暂缓 |
 | restoreBackup | path、password，或 path、code、newPassword | 从归档恢复到尚不存在的目录并打开 |
-| syncConfig、configure、clearSync | 设置时传 config | 读取不含凭据。更改目标必须提供新凭据。清除只影响本机 |
+| syncConfig、configure、clearSync | 设置时传 config，设置与清除可在顶层传 vaultId、syncRevision | 读取不含凭据。更改目标必须提供新凭据。传入标识时检查当前库和连接修订，未连接时修订为 null。清除只影响本机 |
+| setAutoSync | vaultId、syncRevision、autoSync | 使用当前解锁库的标识、当前已连接配置的修订和布尔开关，拒绝额外字段。仅改变本机前台调度，保留凭据和上次确认时间。返回含新修订的 status，宿主按新状态调度 tick |
 | probe、bootstrap | config，新设备另传 password | 检验条件写或从远端建立本机库。后者启动异步同步 |
 | sync、tick | 无 | 手动发起或前台自动调度，返回当前状态。轮询 status 检查结果 |
 
-配置字段见[配置说明](../03-config/01-privacy.md)。自动同步失败时进行限频重试。修改保护范围、合并冲突和变更目标前须等待同步结束。外部宿主只显示脱敏错误，不得打印请求、响应或原始网络错误。
+连接修订只在本机有效，每次保存连接或切换自动同步后更新。旧版本已连接的设备首次读取时修订为 `legacy`。宿主使用最新状态返回的字符串，禁止自行拼接或猜测。配置字段见[配置说明](../03-config/01-privacy.md)。自动同步失败时进行限频重试。修改保护范围、合并冲突和变更目标前须等待同步结束。外部宿主只显示脱敏错误，不得打印请求、响应或原始网络错误。

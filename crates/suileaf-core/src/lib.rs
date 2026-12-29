@@ -2,6 +2,7 @@
 mod admission;
 mod appearance;
 mod background;
+mod quickfind;
 mod records;
 mod sidebar;
 mod transfer;
@@ -74,7 +75,7 @@ impl Service {
             _ => {}
         }
         let vault = self.vault.as_mut().context("请先解锁笔记库")?;
-        if matches!(op, "backup" | "configure" | "sync") {
+        if matches!(op, "backup" | "configure" | "sync" | "setAutoSync") {
             ensure!(
                 vault.has_password(),
                 "请先在设置中设置库密码，确保换机后能恢复数据"
@@ -82,12 +83,13 @@ impl Service {
         }
         match op {
             "sidebar" | "overview" | "ancestors" | "notebooks" | "createNotebook"
-            | "renameNotebook" => {
+            | "renameNotebook" | "setNotebookIcon" => {
                 if op == "renameNotebook" {
                     ensure!(!self.worker.busy(), "请等待同步结束，再重命名笔记本");
                 }
                 sidebar::run(vault, op, req)
             }
+            "quickFind" => quickfind::run(vault, req),
             "verifyPassword" => {
                 vault
                     .verify_password(text(req, "password")?)
@@ -95,8 +97,15 @@ impl Service {
                 Ok(json!({}))
             }
             "syncConfig" => background::settings(vault),
+            "setAutoSync" => {
+                ensure!(!self.worker.busy(), "同步进行中，请完成后再改动设置");
+                background::set_auto_sync(vault, req)?;
+                self.worker.reset();
+                self.status()
+            }
             "configure" | "clearSync" => {
                 ensure!(!self.worker.busy(), "同步进行中，请完成后再改动设置");
+                background::check_scope(vault, req)?;
                 background::configure(
                     vault,
                     if op == "configure" {
@@ -207,6 +216,7 @@ impl Service {
             "autoOpen":mode.auto_open,"hasPassword":mode.has_password,"canRestore":mode.can_restore,
             "pending":pending,"conflicts":conflicts,"syncing":self.worker.busy(),
             "lastSync":vault.get_local("lastSync")?,"syncError":self.worker.error(),
+            "syncRevision":config["syncRevision"],
             "configured":config["endpoint"].is_string(),"autoSync":config["autoSync"]==true}),
         )
     }
