@@ -25,10 +25,15 @@ case "$1 $2" in
     'info --format') echo linux ;;
     'image inspect') [ "$3" = --format ] || exit 1; echo windows-cross ;;
     'build --tag') cat > Dockerfile ;;
+    'volume inspect') echo "${5##*-}" ;;
+    'run --rm') printf '%s\\n' "$@" >> arguments ;;
     *) exit 3 ;;
 esac
 """, encoding="utf-8")
         docker.chmod(0o700)
+        vendor = tools / "linux-container.sh"
+        vendor.write_text('#!/bin/sh\n[ "$1" = --vendor-only ]\n', encoding="utf-8")
+        vendor.chmod(0o700)
         self.calls = self.root / "calls"
 
     def invoke(self, *args, host="unix:///mock.sock"):
@@ -63,3 +68,42 @@ esac
         self.assertEqual(result.returncode, 1)
         self.assertIn("符号链接路径 dist", result.stderr)
         self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
+
+    def test_mount_only_emoji_catalog_read_only(self):
+        assets = self.root / "assets"
+        assets.mkdir()
+        catalog = assets / "emoji.tsv"
+        catalog.write_text("自然\t🌱\t幼苗\n", encoding="utf-8")
+        (assets / "unrelated.txt").touch()
+        result = self.invoke("--check")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = (self.root / "arguments").read_text(encoding="utf-8").splitlines()
+        self.assertEqual([arg for arg in args if "/assets" in arg], [
+            f"type=bind,src={catalog.resolve()},dst=/work/assets/emoji.tsv,readonly"
+        ])
+
+    def test_refuse_missing_or_non_file_catalog(self):
+        for kind in ("missing", "directory"):
+            with self.subTest(kind=kind):
+                if kind == "directory":
+                    (self.root / "assets/emoji.tsv").mkdir(parents=True)
+                result = self.invoke("--debug")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("assets/emoji.tsv", result.stderr)
+                self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
+
+    def test_refuse_linked_assets_or_catalog(self):
+        outside = self.root.parent / "emoji.tsv"
+        outside.touch()
+        assets = self.root / "assets"
+        assets.symlink_to(outside.parent, target_is_directory=True)
+        for link in ("assets", "assets/emoji.tsv"):
+            with self.subTest(link=link):
+                if link == "assets/emoji.tsv":
+                    assets.unlink()
+                    assets.mkdir()
+                    (assets / "emoji.tsv").symlink_to(outside)
+                result = self.invoke("--check")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"符号链接路径 {link}", result.stderr)
+                self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))

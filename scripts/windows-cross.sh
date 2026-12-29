@@ -54,12 +54,16 @@ fi
 [ "$profile" != prepare ] || exit 0
 
 # 共享 Linux 脚本的锁定、离线依赖目录，拒绝将工作区外的路径作为构建输出。
-for path in Cargo.toml Cargo.lock crates target target/windows-cross target/container-vendor dist; do
+for path in Cargo.toml Cargo.lock crates assets assets/emoji.tsv target target/windows-cross target/container-vendor dist; do
     if [ -L "$path" ]; then
         echo "不支持符号链接路径 $path" >&2
         exit 1
     fi
 done
+if [ ! -f assets/emoji.tsv ]; then
+    echo "桌面编译需要普通文件 assets/emoji.tsv" >&2
+    exit 1
+fi
 scripts/linux-container.sh --vendor-only
 # OpenSSL 的临时文件和 Cargo 中间产物留在区分大小写的容器卷内。
 identity="$(id -u):$(id -g)"
@@ -85,6 +89,7 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
     --mount "type=bind,src=$root/Cargo.toml,dst=/work/Cargo.toml,readonly" \
     --mount "type=bind,src=$root/Cargo.lock,dst=/work/Cargo.lock,readonly" \
     --mount "type=bind,src=$root/crates,dst=/work/crates,readonly" \
+    --mount "type=bind,src=$root/assets/emoji.tsv,dst=/work/assets/emoji.tsv,readonly" \
     --mount "type=bind,src=$root/target/container-vendor,dst=/vendor,readonly" \
     --mount "type=volume,src=$volume,dst=/out" \
     --mount "type=bind,src=$out,dst=/export" \

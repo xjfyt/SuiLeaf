@@ -7,7 +7,7 @@ root="$(cd "$(dirname "$0")/.." && pwd -P)"
 cd "$root"
 toolchain=1.100.1
 platform=linux/arm64
-image="suileaf-validation:rust-$toolchain-bookworm"
+image="suileaf-validation:rust-$toolchain-bookworm-emoji"
 purpose=io.github.xjfyt.suileaf.purpose=linux-validation
 vendor="$root/target/container-vendor"
 action="${1:---debug}"
@@ -39,7 +39,8 @@ FROM rust:1.100.1-bookworm
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
  && apt-get -o Acquire::Retries=3 update \
  && apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
-    libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcb1-dev fonts-noto-cjk python3 \
+    libfontconfig1-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libx11-dev libxcb1-dev \
+    fonts-noto-cjk fonts-noto-color-emoji python3 \
  && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 }
@@ -65,8 +66,8 @@ case "$action" in
   *) echo "未知选项，请使用 --help" >&2; exit 2 ;;
 esac
 
-inputs=(Cargo.toml Cargo.lock crates packaging scripts/package_desktop.py scripts/desktop_icons.py LICENSE NOTICE)
-for path in "${inputs[@]}" scripts target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
+inputs=(Cargo.toml Cargo.lock crates assets/emoji.tsv packaging scripts/package_desktop.py scripts/desktop_icons.py LICENSE NOTICE)
+for path in "${inputs[@]}" assets scripts target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
   if [[ -L "$path" ]]; then echo "不支持符号链接路径 $path" >&2; exit 1; fi
 done
 if [[ ! -f Cargo.lock ]]; then
@@ -90,6 +91,10 @@ if [[ ! -f "$vendor/ready" || ! -d "$vendor/crates" || ! -f "$vendor/config.toml
   exit 1
 fi
 if [[ "$action" == --vendor-only ]]; then exit 0; fi
+if [[ ! -f assets/emoji.tsv || ! -s assets/emoji.tsv ]]; then
+  echo '桌面构建需要非空的 assets/emoji.tsv 表情清单。' >&2
+  exit 1
+fi
 
 # 构建缓存独立于宿主 Cargo target。每个仓库、用户和平台有自己的 Docker 数据卷。
 local_engine
