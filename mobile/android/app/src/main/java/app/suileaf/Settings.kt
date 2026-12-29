@@ -85,14 +85,7 @@ private fun MainActivity.appearanceRow(
 }
 
 internal fun MainActivity.renderSettings() {
-    val body = writingComponent("设置")
-    // Keep one vertical list on tablets and recalculate its insets on rotation.
-    body.addOnLayoutChangeListener { view, left, _, right, _, _, _, _, _ ->
-        val inset = maxOf(dp(18), (right - left - dp(640)) / 2)
-        if (inset != view.paddingLeft) {
-            view.setPadding(inset, view.paddingTop, inset, view.paddingBottom)
-        }
-    }
+    val body = settingsPanel()
     val modeRow = appearanceRow("主题", "eye", appearanceMode,
         mapOf("system" to "跟随系统", "light" to "浅色", "abyss" to "深色")
     ) { updateAppearance(it, appearanceAccent) }
@@ -117,11 +110,14 @@ internal fun MainActivity.renderSettings() {
     val sync = settingRow("立即同步", "sync", disclosure = false) {
         request(json("op" to "sync")) { status -> statusObserver?.invoke(status) }
     }
+    var displayed: AutoSyncChoice? = null
     val unlink = settingRow("移除本机同步配置", "close", destructive = true) {
+        val target = displayed ?: return@settingRow
         showDialog(AlertDialog.Builder(this).setTitle("移除本机连接？")
             .setMessage("此设备将停止同步并移除已存的连接凭据。云端和本机记录均会保留。")
             .setNegativeButton("取消", null).setPositiveButton("移除") { _, _ ->
-                request(json("op" to "clearSync")) { status -> statusObserver?.invoke(status) }
+                request(json("op" to "clearSync", "vaultId" to target.vaultId,
+                    "syncRevision" to target.revision)) { status -> statusObserver?.invoke(status) }
             })
     }
     sync.visibility = View.GONE
@@ -135,7 +131,15 @@ internal fun MainActivity.renderSettings() {
         add(details)
         add(error)
     }
-    settingsGroup(body, "同步", statusInfo, configure, sync, conflicts, unlink)
+    var toggling = false
+    val automatic = SyncSwitchBinding(this, syncSwitch()) { saving ->
+        toggling = saving
+        if (saving) {
+            for (action in listOf(sync, configure, unlink)) action.isEnabled = false
+        }
+    }
+    settingsGroup(body, "同步", statusInfo, automatic.view, configure, sync, conflicts, unlink,
+        description = "开启后，在前台联网时自动检查更新。关闭后可点「立即同步」。")
     val backup = settingRow("保存加密备份", "download") {
         withVaultPassword("加密备份") { saveArchive(false) }
     }
@@ -166,6 +170,8 @@ internal fun MainActivity.renderSettings() {
     body.gap(16)
 
     statusObserver = { status ->
+        displayed = AutoSyncChoice.read(status, vaultId)
+        automatic.refresh(displayed)
         val configured = status.optBoolean("configured")
         val running = status.optBoolean("syncing")
         val pending = status.optInt("pending")
@@ -197,6 +203,8 @@ internal fun MainActivity.renderSettings() {
             action.isEnabled = !running
             action.alpha = if (running) 0.58f else 1f
         }
+        if (displayed == null) unlink.isEnabled = false
+        if (toggling) for (action in listOf(sync, configure, unlink)) action.isEnabled = false
         updateAccess()
     }
     request(json("op" to "status")) {
@@ -210,6 +218,8 @@ private fun formatInstant(raw: String): String = runCatching {
 
 internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean = false) {
     val panel = column(20)
+    val targetVault = vaultId
+    val targetRevision = current.opt("syncRevision") as? String
     val known = !restoring && current.str("endpoint").isNotBlank()
     val inputs = mutableListOf<EditText>()
     fun input(caption: String, hint: String, initial: String = "", secret: Boolean = false): EditText {
@@ -244,7 +254,7 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
     val region = input("区域", "区域标识", current.str("region", "us-east-1"))
     if (known) {
         panel.gap()
-        panel.add(text("仅修改自动同步时，两项密钥可留空。测试连接需重新填写。", 13, Faded))
+        panel.add(text("连接位置不变时，两项密钥可留空。测试连接需重新填写。", 13, Faded))
     }
     val access = input("访问密钥 ID", "Access Key", secret = true)
     val secret = input("访问密钥", "Secret Key", secret = true)
@@ -271,6 +281,10 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
         d.setCancelable(!value)
     }
     fun submit(test: Boolean) {
+        if (targetVault != vaultId || known && targetRevision.isNullOrBlank()) {
+            toast("同步连接已更改，请重新打开设置。")
+            return
+        }
         val config = json(
             "endpoint" to endpoint.text.toString().trim(),
             "bucket" to bucket.text.toString().trim(),
@@ -303,7 +317,8 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
                 }
                 json("op" to "bootstrap", "config" to config, "password" to password.text.toString())
             }
-            else -> json("op" to "configure", "config" to config)
+            else -> json("op" to "configure", "config" to config,
+                "vaultId" to targetVault, "syncRevision" to (targetRevision ?: JSONObject.NULL))
         }
         status.text = when {
             test -> "正在测试连接…"

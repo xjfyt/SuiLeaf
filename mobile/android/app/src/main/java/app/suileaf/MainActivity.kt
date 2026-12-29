@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -67,7 +68,7 @@ class MainActivity : Activity() {
     internal val authForeground get() = resumed
     private var resumed = false
     private var session = false
-    private var tickScheduled = false
+    private var nextTickAt = Long.MAX_VALUE
     private var callback: ((Uri) -> Unit)? = null
     private var pickDeadline = 0L
     private var monitorActive = false
@@ -80,6 +81,7 @@ class MainActivity : Activity() {
     @Volatile var pageToken = 0L
         private set
     var onLeave: ((() -> Unit) -> Unit)? = null
+    internal var onFind: (() -> Unit)? = null
     var onHide: (() -> Unit)? = null
     var onRepaint: (() -> Unit)? = null
     var onClearConflict: (() -> Unit)? = null
@@ -89,7 +91,7 @@ class MainActivity : Activity() {
     fun today(): String = LocalDate.now().toString()
 
     private val autoLock = Runnable { closeSession() }
-    private val periodic = Runnable { tickScheduled = false; tick() }
+    private val periodic = Runnable { nextTickAt = Long.MAX_VALUE; tick() }
     private val monitor = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             main.post { if (session && resumed) scheduleTick(50) }
@@ -284,13 +286,18 @@ class MainActivity : Activity() {
         }
     }
 
+    internal fun checkSyncSoon() = scheduleTick(50)
+
     fun savedLocally() = scheduleTick(2_500)
 
     private fun scheduleTick(delay: Long) {
         if (!session || !resumed || restoringEmpty) return
-        if (tickScheduled) main.removeCallbacks(periodic)
-        tickScheduled = true
-        main.postDelayed(periodic, delay)
+        // 连续打字或快速切换页面时保留更早的请求，不能无限推迟已安排的同步。
+        val next = SystemClock.uptimeMillis() + delay
+        if (nextTickAt <= next) return
+        main.removeCallbacks(periodic)
+        nextTickAt = next
+        main.postAtTime(periodic, next)
     }
 
     private fun tick() {
@@ -319,6 +326,7 @@ class MainActivity : Activity() {
         onClearConflict?.invoke()
         onClearConflict = null
         onLeave = null
+        onFind = null
         onHide = null
         onRepaint = null
         statusObserver = null
@@ -362,6 +370,10 @@ class MainActivity : Activity() {
     internal fun directoryFocusId(): String? = when (val target = location) {
         is WritingLocation.Document -> target.id
         is WritingLocation.Blank -> (target.placement as? DraftPlacement.Child)?.parentId
+    }
+
+    internal fun forgetDirectoryNote(id: String) {
+        if (directoryFocusId() == id) location = WritingLocation.Blank()
     }
 
     fun rememberNote(id: String) {
@@ -426,6 +438,17 @@ class MainActivity : Activity() {
         else openDirectory()
     }
 
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        val search = onFind
+        if (search != null && session && resumed && dialogs.none { it.isShowing } &&
+            keyCode == KeyEvent.KEYCODE_P && event.hasModifiers(KeyEvent.META_CTRL_ON)
+        ) {
+            if (event.repeatCount == 0) search()
+            return true
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     private fun systemBack() {
         if (session && editing) navigate { moveTaskToBack(true) }
         else back()
@@ -447,7 +470,7 @@ class MainActivity : Activity() {
         authPendingStop = false
         main.removeCallbacks(autoLock)
         main.removeCallbacks(periodic)
-        tickScheduled = false
+        nextTickAt = Long.MAX_VALUE
         if (session) onHide?.invoke()
         resetScreen()
         session = false
@@ -572,7 +595,7 @@ class MainActivity : Activity() {
         val expected = access
         restoringEmpty = true
         main.removeCallbacks(periodic)
-        tickScheduled = false
+        nextTickAt = Long.MAX_VALUE
         worker({
             stage { command ->
                 require(command.str("op") in setOf("restoreBackup", "bootstrap"))
@@ -675,7 +698,7 @@ class MainActivity : Activity() {
         cover.visibility = View.VISIBLE
         body.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         main.removeCallbacks(periodic)
-        tickScheduled = false
+        nextTickAt = Long.MAX_VALUE
         if (monitorActive) {
             runCatching { getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(monitor) }
             monitorActive = false
