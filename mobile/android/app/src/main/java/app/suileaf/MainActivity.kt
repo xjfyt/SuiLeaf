@@ -14,6 +14,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
         resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
     // Keep only an ordinary note identifier in memory. A lock always forgets the page.
     private var location: WritingLocation = WritingLocation.Blank()
+    internal val readingHistory = ReadingHistory()
     private var appearancePending = false
     private var changingAppearance = false
     private var restoringEmpty = false
@@ -82,6 +84,7 @@ class MainActivity : Activity() {
         private set
     var onLeave: ((() -> Unit) -> Unit)? = null
     internal var onFind: (() -> Unit)? = null
+    internal var onHistoryChange: (() -> Unit)? = null
     var onHide: (() -> Unit)? = null
     var onRepaint: (() -> Unit)? = null
     var onClearConflict: (() -> Unit)? = null
@@ -327,6 +330,7 @@ class MainActivity : Activity() {
         onClearConflict = null
         onLeave = null
         onFind = null
+        onHistoryChange = null
         onHide = null
         onRepaint = null
         statusObserver = null
@@ -373,6 +377,7 @@ class MainActivity : Activity() {
     }
 
     internal fun forgetDirectoryNote(id: String) {
+        readingHistory.forget(id)
         if (directoryFocusId() == id) location = WritingLocation.Blank()
     }
 
@@ -385,6 +390,7 @@ class MainActivity : Activity() {
         val id = when (val selected = location) {
             is WritingLocation.Document -> selected.id
             is WritingLocation.Blank -> {
+                if (selected.placement.isDiary) return writeDay(selected.date, focus = false)
                 goEditor(json("path" to selected.path, "date" to selected.date.takeIf(String::isNotEmpty)),
                     placement = selected.placement)
                 return
@@ -408,7 +414,11 @@ class MainActivity : Activity() {
     internal fun goEditor(
         note: JSONObject, password: String? = null,
         placement: DraftPlacement? = null, focusDraft: Boolean = false,
-    ) = navigate {
+    ) = navigate { presentEditor(note, password, placement, focusDraft) }
+
+    private fun presentEditor(
+        note: JSONObject, password: String? = null, placement: DraftPlacement? = null, focusDraft: Boolean = false
+    ) {
         resetScreen()
         editing = true
         privateEditing = password != null || note.optBoolean("locked")
@@ -419,6 +429,68 @@ class MainActivity : Activity() {
         )
         renderEditor(note, password, placement, focusDraft)
         scheduleTick(500)
+    }
+
+    private fun canTravel() = editing && session && resumed && dialogs.none { it.isShowing }
+
+    internal fun travel(forward: Boolean) {
+        if (!canTravel()) return
+        navigate {
+            val vault = vaultId
+            val plan = readingHistory.plan(vault, forward) ?: return@navigate
+            worker({
+                val metadata = invokeCore(json("op" to "metadata", "id" to plan.id))
+                if (availableNote(metadata, plan.id, plan.rev))
+                    invokeCore(json("op" to "get", "id" to plan.id))
+                else metadata
+            }) { note ->
+                if (!canTravel() || vault != vaultId) return@worker
+                if (!availableNote(note, plan.id, plan.rev)) {
+                    if (readingHistory.discard(plan, vault)) {
+                        onHistoryChange?.invoke()
+                        toast("笔记已变化，请从目录重新打开。")
+                    }
+                    return@worker
+                }
+                // The editor may have changed during the read. Flush it, then verify the original plan.
+                navigate {
+                    if (canTravel() && readingHistory.commit(plan, vaultId, note.str("id"), note.str("rev")))
+                        presentEditor(note)
+                }
+            }
+        }
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS && canTravel() &&
+            (event.actionButton == MotionEvent.BUTTON_BACK || event.actionButton == MotionEvent.BUTTON_FORWARD)
+        ) {
+            travel(event.actionButton == MotionEvent.BUTTON_FORWARD)
+            return true
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val forward = when {
+            event.hasModifiers(KeyEvent.META_ALT_ON) -> when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_LEFT -> false
+                KeyEvent.KEYCODE_DPAD_RIGHT -> true
+                else -> null
+            }
+            event.hasModifiers(KeyEvent.META_CTRL_ON) || event.hasModifiers(KeyEvent.META_META_ON) ->
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_LEFT_BRACKET -> false
+                    KeyEvent.KEYCODE_RIGHT_BRACKET -> true
+                    else -> null
+                }
+            else -> null
+        }
+        if (forward != null && canTravel()) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) travel(forward)
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     fun openNote(id: String, locked: Boolean) {
@@ -475,6 +547,7 @@ class MainActivity : Activity() {
         resetScreen()
         session = false
         vaultId = ""
+        readingHistory.clear()
         location = WritingLocation.Blank()
         changingAppearance = false
         restoringEmpty = false
@@ -538,6 +611,7 @@ class MainActivity : Activity() {
     private fun beginWriting() {
         if (!access.unlocked || !resumed) return closeSession()
         manuallyLocked = false
+        readingHistory.clear()
         promptOnce = true
         session = true
         onUserInteraction()

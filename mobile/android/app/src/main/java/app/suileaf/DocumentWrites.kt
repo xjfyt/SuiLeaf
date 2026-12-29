@@ -5,10 +5,16 @@ import org.json.JSONObject
 /** A draft's destination is supplied by the user action, never by note content. */
 internal sealed interface DraftPlacement {
     data object Diary : DraftPlacement
+    class TemplatedDiary(val vault: String, val date: String, val id: String, val rev: String) : DraftPlacement {
+        init { require(listOf(vault, date, id, rev).all { it.isNotBlank() }) }
+    }
     class Child(val parentId: String, val revision: String) : DraftPlacement {
         init { require(parentId.isNotBlank() && revision.isNotBlank()) }
     }
 }
+
+internal val DraftPlacement?.isDiary: Boolean
+    get() = this == DraftPlacement.Diary || this is DraftPlacement.TemplatedDiary
 
 private val recordFields = listOf("id", "rev", "locked", "deleted", "conflict", "kind", "updatedAt")
 internal fun noteData(note: JSONObject): JSONObject =
@@ -40,11 +46,16 @@ internal class DocumentWrites(note: JSONObject, private val placement: DraftPlac
                     data.put("parentId", placement.parentId)
                     request.put("parentRev", placement.revision)
                 }
-                DraftPlacement.Diary -> {
+                DraftPlacement.Diary, is DraftPlacement.TemplatedDiary -> {
                     require(data.str("date").isNotEmpty())
                     data.remove("path")
                     data.remove("parentId")
                     request.put("diaryTree", true)
+                    if (placement is DraftPlacement.TemplatedDiary) {
+                        require(password == null && data.str("date") == placement.date)
+                        request.put("vaultId", placement.vault)
+                            .put("templateId", placement.id).put("templateRev", placement.rev)
+                    }
                 }
                 null -> require(data.str("parentId").isEmpty())
             }

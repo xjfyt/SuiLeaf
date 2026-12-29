@@ -148,7 +148,7 @@ private fun MainActivity.detailLine(
 internal fun MainActivity.renderDay(day: LocalDate) {
     val iso = day.toString()
     val current = LocalDate.now()
-    val screen = writingComponent(if (day == current) "今天" else "日记", day.format(fullDay))
+    val screen = writingComponent("日记", day.format(fullDay))
     screen.add(journalToolbar(row()).apply {
         add(iconButton("left", "前一天") { goDay(day.minusDays(1).toString()) })
         add(row().apply {
@@ -170,9 +170,7 @@ internal fun MainActivity.renderDay(day: LocalDate) {
     screen.add(ledger)
     screen.gap(20)
     screen.add(history)
-    val newEntry = {
-        goEditor(json("date" to iso), placement = DraftPlacement.Diary, focusDraft = true)
-    }
+    val newEntry = { writeDay(iso) }
     writings.add(text("正在查找当天记录…", 15, Faded))
     request(json("op" to "today", "date" to iso), { message ->
         writings.removeAllViews()

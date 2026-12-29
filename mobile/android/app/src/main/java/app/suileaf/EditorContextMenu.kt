@@ -19,7 +19,7 @@ internal fun MainActivity.installWritingMenus(
 
     fun choose(mark: EditorTarget) {
         if (!usable(mark)) return
-        val choices = EditorFormat.entries
+        val choices = EditorFormat.entries - EditorFormat.TABLE
         showDialog(AlertDialog.Builder(this).setTitle("文字格式")
             .setItems(choices.map { it.title }.toTypedArray()) { _, index ->
                 if (usable(mark)) applyFormat(mark, choices[index])
@@ -29,6 +29,7 @@ internal fun MainActivity.installWritingMenus(
 
     // 选区拖动后以实际点击时的位置为准。只消费自有命令，不接管系统编辑动作。
     val formatId = View.generateViewId()
+    val tableId = View.generateViewId()
     val callback = object : ActionMode.Callback {
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
             onPrepareActionMode(mode, menu)
@@ -39,15 +40,16 @@ internal fun MainActivity.installWritingMenus(
             if (menu.findItem(formatId) != null) return false
             menu.add(Menu.NONE, formatId, Menu.CATEGORY_SECONDARY, "格式")
                 .setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            menu.add(Menu.NONE, tableId, Menu.CATEGORY_SECONDARY + 1, EditorFormat.TABLE.title)
             return true
         }
 
         override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-            if (item.itemId != formatId) return false
+            if (item.itemId != formatId && item.itemId != tableId) return false
             val mark = target()
             if (usable(mark)) {
                 mode.finish()
-                choose(mark)
+                if (item.itemId == tableId) applyFormat(mark, EditorFormat.TABLE) else choose(mark)
             }
             return true
         }
@@ -62,7 +64,7 @@ internal fun MainActivity.installWritingMenus(
         if (body.selectingByTouch || !body.isEnabled) return@setOnCreateContextMenuListener
         val mark = target()
         if (!mark.validFor(body.length(), revision())) return@setOnCreateContextMenuListener
-        mark.shortcuts().forEachIndexed { index, command ->
+        (mark.shortcuts() + EditorFormat.TABLE).forEachIndexed { index, command ->
             menu.add(Menu.NONE, View.generateViewId(), Menu.CATEGORY_SECONDARY + index, command.title)
                 .setOnMenuItemClickListener {
                     if (usable(mark)) applyFormat(mark, command)

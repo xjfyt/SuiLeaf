@@ -12,10 +12,12 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
+import android.text.method.LinkMovementMethod
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.ViewOutlineProvider
+import android.view.ViewTreeObserver
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
@@ -31,6 +33,13 @@ import org.json.JSONObject
 /** The last committed value survives a lock occurring in the middle of Pinyin composition. */
 internal class JournalInput(host: MainActivity, initial: String, heading: Boolean) : EditText(host) {
     var changed: () -> Unit = {}
+    var moved: (() -> Unit)? = null
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        moved?.invoke()
+    }
+
     var committed = initial
         private set
     private var preparing = false
@@ -94,6 +103,17 @@ internal class JournalInput(host: MainActivity, initial: String, heading: Boolea
     }
 }
 
+/** Restore after layout, clamping to a possibly larger viewport after a rotation. */
+private fun View.whenMeasured(action: () -> Unit) {
+    viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
+        override fun onPreDraw(): Boolean {
+            viewTreeObserver.removeOnPreDrawListener(this)
+            action()
+            return true
+        }
+    })
+}
+
 internal fun MainActivity.renderEditor(
     note: JSONObject, password: String?, placement: DraftPlacement?, focusDraft: Boolean,
 ) {
@@ -101,11 +121,12 @@ internal fun MainActivity.renderEditor(
     val privateNote = password != null || note.optBoolean("locked")
     val day = note.str("date")
     val initialTitle = note.str("title")
-    val defaultDate = day.isNotBlank() && (initialTitle == day || placement == DraftPlacement.Diary)
+    val defaultDate = day.isNotBlank() && (initialTitle == day || placement.isDiary)
     val heading = JournalInput(this, if (defaultDate) "" else initialTitle, true).apply {
         hint = if (defaultDate) localizedNoteDay(day) else "未命名文档"
     }
     val body = JournalInput(this, note.str("body"), false).apply { hint = "写下此刻的想法…" }
+    var suggestions: LinkSuggestions? = null
     val tables = if (privateNote) null else TableComponents(this) { body.committed }
     val status = text(if (note.has("rev")) "已保存到本机" else "输入后自动保存", 12, Faded).apply {
         gravity = Gravity.START
@@ -147,6 +168,15 @@ internal fun MainActivity.renderEditor(
     val locationLabel = text(day.ifEmpty { if (privateNote) "私密笔记" else "笔记" }, 15, Ink, true)
     var id = note.str("id").takeIf { it.isNotBlank() }
     var rev = note.str("rev").takeIf { it.isNotBlank() }
+    val excluded = privateNote || note.optBoolean("conflict") || note.optBoolean("deleted")
+    val position = readingHistory.visit(vaultId, id.orEmpty(), rev.orEmpty(), excluded)?.safeFor(body.committed)
+    fun capturePosition() {
+        if (excluded) return
+        val reading = previewPane.visibility == View.VISIBLE
+        readingHistory.capture(vaultId, id.orEmpty(), rev.orEmpty(), ReadingPosition(
+            body.selectionStart, body.selectionEnd, if (reading) previewPane.scrollY else body.scrollY, reading
+        ))
+    }
     fun rememberCurrent() {
         if (!privateNote && rev != null && !note.optBoolean("conflict") && !note.optBoolean("deleted")) {
             id?.let { rememberNote(it) }
@@ -194,14 +224,22 @@ internal fun MainActivity.renderEditor(
         }) { result ->
             waiting = false
             failure = false
+            val firstSave = id == null
             id = result.getString("id")
             rev = result.getString("rev")
-            if (base.str("parentId") != result.str("parentId") && placement == DraftPlacement.Diary) {
+            if (base.str("parentId") != result.str("parentId") && placement.isDiary) {
                 parentTrail(locationLabel, result.str("parentId"), result.str("path"))
             }
             adoptPlacement(base, result)
             acknowledged = at
-            if (!result.optBoolean("locked", true)) rememberCurrent()
+            if (!result.optBoolean("locked", true)) {
+                rememberCurrent()
+                if (firstSave && !excluded) {
+                    readingHistory.visit(vaultId, id.orEmpty(), rev.orEmpty())
+                    onHistoryChange?.invoke()
+                }
+                suggestions?.schedule()
+            }
             savedLocally()
             if (at == serial) {
                 status.text = "已保存到本机"
@@ -224,12 +262,16 @@ internal fun MainActivity.renderEditor(
     body.changed = {
         markChanged()
         tables?.schedule()
+        suggestions?.schedule()
     }
     heading.changed = ::markChanged
 
     onLeave = { done ->
         pending.removeCallbacks(saveTask)
-        flush(done)
+        flush {
+            capturePosition()
+            done()
+        }
     }
     onFind = {
         flush { openQuickFind(if (privateNote) "" else base.str("path")) }
@@ -245,6 +287,8 @@ internal fun MainActivity.renderEditor(
     onHide = {
         heading.changed = {}
         body.changed = {}
+        body.moved = null
+        suggestions?.hide()
         pending.removeCallbacks(saveTask)
         val vault = vaultId
         val at = serial
@@ -311,7 +355,10 @@ internal fun MainActivity.renderEditor(
         if (!canEdit()) return
         val choices = mutableListOf("编辑标签", if (favorite) "移出收藏" else "加入收藏",
             if (privateNote) "更改或解除密码" else "设置单篇密码", "历史版本", "移入回收站", setupLabel, "搜索笔记")
-        if (!privateNote && (id != null || serial > 0)) choices.add("新建子文档")
+        if (!excluded && (id != null || serial > 0)) {
+            choices.add("新建子文档")
+            choices.add("日记模板")
+        }
         showDialog(AlertDialog.Builder(this).setTitle("笔记操作").setIcon(lineIcon("note"))
             .setItems(choices.toTypedArray()) { _, index ->
                 when (index) {
@@ -321,6 +368,9 @@ internal fun MainActivity.renderEditor(
                     6 -> onFind?.invoke()
                     7 -> flush {
                         newChild(json("kind" to "note", "id" to id, "rev" to rev))
+                    }
+                    8 -> flush {
+                        editDailyTemplate(DailyTemplate(id.orEmpty(), rev.orEmpty(), snapshot().str("title")))
                     }
                     else -> flush {
                         val currentId = id
@@ -342,6 +392,17 @@ internal fun MainActivity.renderEditor(
         } finally { body.endBatchEdit() }
     }
 
+    if (!excluded) {
+        val links = LinkSuggestions(this, body, {
+            LinkPrompt.at(body.committed, body.selectionStart, body.selectionEnd, serial)?.let { prompt ->
+                LinkOrigin(vaultId, id.orEmpty(), rev.orEmpty(), day, today(), prompt)
+            }
+        }, { done -> if (canEdit()) flush(done) }, ::applyPatch)
+        suggestions = links
+        body.moved = links::schedule
+        body.setOnFocusChangeListener { _, focused -> if (focused) links.schedule() else links.hide() }
+    }
+
     fun insert(prefix: String, block: Boolean = false) {
         if (!canEdit()) return
         applyPatch(markdownEdit(body.text, body.selectionStart, body.selectionEnd, prefix, block = block))
@@ -349,6 +410,8 @@ internal fun MainActivity.renderEditor(
 
     fun applyFormat(target: EditorTarget, format: EditorFormat) {
         if (!body.isShown || !body.isEnabled || !canEdit()) return
+        if (format == EditorFormat.TABLE)
+            return tableTools(body, target, { serial }, ::canEdit, privateNote, ::applyPatch)
         target.edit(body.text, serial, format)?.let(::applyPatch)
     }
     installWritingMenus(body, { serial }, ::canEdit, ::applyFormat)
@@ -359,20 +422,9 @@ internal fun MainActivity.renderEditor(
         applyFormat(EditorTarget(anchor, caret, serial), format)
     }
 
-    fun insertTable(tableId: String) {
-        if (privateNote || !canEdit()) return
-        val token = tableEmbed(tableId) ?: return toast("表格标识无效")
-        val separator = if (body.selectionStart == body.selectionEnd) "" else "\n"
-        insert(token + separator, block = true)
-    }
-
     val formats = EditorFormat.entries.map { command -> command.title to { formatHere(command) } }
     val items = buildList<Pair<String, () -> Unit>> {
         add("选择日记日期" to { showDateComponent() })
-        if (!privateNote) {
-            add("插入收支表" to { insertTable("ledger") })
-            add("插入数据表" to { pickTableForInsertion(::insertTable) })
-        }
         add("插入笔记引用" to { insertNoteReference { insert(it) } })
         addAll(formats)
     }
@@ -397,7 +449,27 @@ internal fun MainActivity.renderEditor(
             setOnMenuItemClickListener { items[it.itemId].second(); true }
         }.show()
     }
+    fun references() {
+        if (!canEdit()) return
+        flush {
+            val saved = rev
+            val at = serial
+            openReferences(note, body.committed, excluded, id, saved) {
+                pageCurrent() && rev == saved && at == serial
+            }
+        }
+    }
+    val historyControls = mutableListOf<Pair<View, Boolean>>()
+    fun historyButtons() = listOf(false, true).map { forward ->
+        val button = iconButton(if (forward) "right" else "left",
+            if (forward) "前进到下一篇笔记" else "后退到上一篇笔记") { travel(forward) }
+        historyControls.add(button to forward)
+        button
+    }
     tool(slash)
+    tool(iconButton("table", "插入或编辑表格") { formatHere(EditorFormat.TABLE) })
+    tool(iconButton("link", if (privateNote) "本文引用" else "双向链接", action = ::references))
+    historyButtons().forEach(::tool)
     divider()
     fun undo(command: Int) {
         if (!canEdit()) return
@@ -411,7 +483,6 @@ internal fun MainActivity.renderEditor(
             attachImage(password, ::suspendEditing) { assetId -> insert("![图片](asset://$assetId)", block = true) }
         }
     })
-    tool(iconButton("table", "插入 Markdown 表格") { formatHere(EditorFormat.TABLE) })
     divider()
     formats.take(7).forEach { tool(button(it.first, action = it.second)) }
 
@@ -424,14 +495,26 @@ internal fun MainActivity.renderEditor(
         showLocalPictures(body.committed, password)
     }
     pictures.visibility = View.GONE
-    val links = iconButton("link", "查看引用") { openReferences(note, body.committed, !privateNote) }
-    links.visibility = View.GONE
+    val links = row().apply {
+        historyButtons().forEach { add(it) }
+        add(iconButton("link", if (privateNote) "本文引用" else "双向链接", action = ::references))
+        visibility = View.GONE
+    }
+    onHistoryChange = {
+        for ((button, forward) in historyControls) {
+            val enabled = if (forward) readingHistory.canForward else readingHistory.canBack
+            button.visibility = if (enabled) View.VISIBLE else View.GONE
+        }
+    }
+    onHistoryChange?.invoke()
+    var previewOffset = position?.takeIf { it.preview }?.scrollY ?: 0
     val save = button("保存", true) { flush() }
     val toggle = button("预览") {}
     toggle.setOnClickListener {
         if (!canEdit()) return@setOnClickListener
         val read = body.visibility == View.VISIBLE
         if (read) {
+            suggestions?.hide()
             val source = body.committed
             val density = resources.displayMetrics.density
             val epoch = serial
@@ -442,7 +525,17 @@ internal fun MainActivity.renderEditor(
                 json("content" to rendered)
             }, { if (previewPane.visibility == View.VISIBLE) preview.text = "预览未完成，原文仍可编辑。" }) {
                 if (epoch == serial && previewPane.visibility == View.VISIBLE) {
-                    preview.text = it.get("content") as CharSequence
+                    val rendered = it.get("content") as CharSequence
+                    bindPreviewLinks(rendered) { target ->
+                        if (pageCurrent() && epoch == serial && previewPane.isShown)
+                            openLocalLink(target, note, privateNote)
+                    }
+                    preview.movementMethod = LinkMovementMethod.getInstance()
+                    preview.text = rendered
+                    if (previewOffset > 0) previewPane.whenMeasured {
+                        if (pageCurrent() && previewPane.isShown) previewPane.scrollTo(0, previewOffset)
+                        previewOffset = 0
+                    }
                     if (source.length > 180_000) preview.append("\n\n预览仅显示开头部分，完整原文请切换到编辑。")
                 }
             }
@@ -455,10 +548,7 @@ internal fun MainActivity.renderEditor(
         tools.visibility = body.visibility
         previewPane.visibility = if (read) View.VISIBLE else View.GONE
         pictures.visibility = if (read && "asset://" in body.committed) View.VISIBLE else View.GONE
-        links.visibility = if (read && "[[" in body.committed && localLinks(body.committed, !privateNote).isNotEmpty())
-            View.VISIBLE else View.GONE
-        footer.visibility = if (!read || day.isNotBlank() ||
-            pictures.visibility == View.VISIBLE || links.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        links.visibility = if (read) View.VISIBLE else View.GONE
         heading.isEnabled = !read
         if (!read) body.requestFocus()
     }
@@ -530,6 +620,7 @@ internal fun MainActivity.renderEditor(
     tables?.let { root.add(it.view) }
     root.add(body, 1f)
     root.add(previewPane, 1f)
+    suggestions?.let { root.add(it.view) }
     footer.add(tools, 1f)
     footer.add(pictures)
     footer.add(links)
@@ -564,8 +655,19 @@ internal fun MainActivity.renderEditor(
     val origin = placement as? DraftPlacement.Child
     parentTrail(locationLabel, origin?.parentId ?: note.str("parentId"),
         if (origin == null) note.str("path") else null, origin?.revision)
+    if (position != null) {
+        body.setSelection(position.start, position.end)
+        if (position.preview) toggle.performClick()
+        else body.whenMeasured {
+            if (pageCurrent() && body.isShown && serial == 0L) {
+                val viewport = body.height - body.compoundPaddingTop - body.compoundPaddingBottom
+                val limit = ((body.layout?.height ?: 0) - viewport).coerceAtLeast(0)
+                body.scrollTo(0, position.scrollY.coerceAtMost(limit))
+            }
+        }
+    }
     if (focusDraft && id == null) {
-        val target = if (placement == DraftPlacement.Diary) body else heading
+        val target = if (placement.isDiary) body else heading
         target.requestFocus()
         target.post {
             if (pageCurrent() && target.isAttachedToWindow && target.hasFocus()) {

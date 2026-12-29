@@ -1,42 +1,102 @@
 package app.suileaf
 
 import android.app.AlertDialog
+import android.text.Spannable
+import android.text.TextPaint
 import android.text.TextUtils
+import android.text.style.ClickableSpan
 import android.view.View
 import android.widget.HorizontalScrollView
 import org.json.JSONObject
 
-/** Resolve only internal ids after an explicit tap. A document can never supply an intent. */
-internal fun MainActivity.openReferences(note: JSONObject, body: String, includeTables: Boolean) {
-    val links = localLinks(body, includeTables && !note.optBoolean("locked"))
-    if (links.isEmpty()) {
-        toast("未找到可打开的笔记或数据表引用。")
-        return
-    }
-    val labels = links.map { link ->
-        val kind = when (link.type) {
-            "table" -> if (link.id == "ledger") "收支表" else "数据表"
-            "block" -> "段落所属笔记"
-            else -> "笔记"
-        }
-        "$kind · ${link.label.ifBlank { link.id.takeLast(8) }}"
-    }
-    showDialog(AlertDialog.Builder(this).setTitle("打开引用")
-        .setItems(labels.toTypedArray()) { _, index ->
-            val target = links[index]
-            val id = if (target.type == "block") note.optJSONObject("blockTargets")?.str(target.id)
-                else target.id
-            if (id.isNullOrBlank()) toast("这条引用尚未关联到本机笔记。")
-            else if (target.type == "table") goTables(id)
-            else request(json("op" to "metadata", "id" to id)) { found ->
-                when {
-                    found.str("id") != id || found.str("kind") != "note" || found.optBoolean("deleted") ->
-                        toast("这篇笔记在本机不可用。")
-                    found.optBoolean("conflict") -> showConflicts()
-                    else -> openNote(id, found.optBoolean("locked"))
-                }
+/** Mark only internal wiki links as interactive. They are resolved on tap, never during rendering. */
+internal class PreviewReference(val target: String) : ClickableSpan() {
+    var follow: ((String) -> Unit)? = null
+    override fun onClick(widget: View) { follow?.invoke(target) }
+    override fun updateDrawState(ds: TextPaint) { ds.color = Pine; ds.isUnderlineText = false }
+}
+
+internal fun bindPreviewLinks(text: CharSequence, follow: (String) -> Unit) {
+    val spans = text as? Spannable ?: return
+    for (span in spans.getSpans(0, spans.length, PreviewReference::class.java)) span.follow = follow
+}
+
+internal fun MainActivity.openLocalLink(target: String, note: JSONObject, privateNote: Boolean) {
+    val value = target.trim()
+    if (value.isEmpty()) return
+    val vault = vaultId
+    when {
+        value.startsWith("table:") -> {
+            if (privateNote) return toast("加锁笔记内不打开独立数据表。")
+            val id = value.removePrefix("table:")
+            if (tableEmbed(id) == null) return toast("链接无效")
+            request(json("op" to "tables")) { tables ->
+                val table = tables.availableTables().find { it.str("id") == id }
+                if (table == null) toast("找不到这张表")
+                else if (vaultId == vault && authForeground) deliverTable(table) { goTables(it) }
             }
-        }.setNegativeButton("取消", null))
+        }
+        value.startsWith("block:") -> {
+            val id = note.optJSONObject("blockTargets")?.str(value.removePrefix("block:"))
+            if (id.isNullOrBlank()) toast("这条引用尚未关联到本机笔记。")
+            else openLocalNote(id, vault)
+        }
+        else -> openLocalNote(value, vault)
+    }
+}
+
+private fun MainActivity.openLocalNote(target: String, vault: String) {
+    if (!authForeground || vault.isBlank() || vaultId != vault) return
+    request(json("op" to "resolveNoteLink", "target" to target, "vaultId" to vault)) { found ->
+        if (authForeground && vault == vaultId) openDirectoryNote(found)
+    }
+}
+
+internal fun MainActivity.openReferences(
+    note: JSONObject, body: String, privateNote: Boolean, id: String?, rev: String?, unchanged: () -> Boolean
+) {
+    val vault = vaultId
+    if (vault.isBlank()) return
+    if (!privateNote && (id == null || rev == null)) return toast("写下内容后即可查看双向链接。")
+    worker({
+        val related = if (privateNote) json() else invokeCore(
+            json("op" to "noteLinks", "id" to id, "rev" to rev, "vaultId" to vault))
+        val extras = localLinks(body, includeTables = !privateNote).filter { privateNote || it.type != "note" }
+        related to extras
+    }) { (related, extras) ->
+        if (!unchanged() || !authForeground || vault != vaultId) return@worker
+        val choices = mutableListOf<Pair<String, () -> Unit>>()
+        fun group(name: String, label: String) {
+            for (item in related.optJSONArray(name).objects()) {
+                val target = LinkTarget.read(item) ?: continue
+                if (target.create || target.id == id) continue
+                val where = target.path.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                choices.add("$label　${target.label}$where" to { openDirectoryNote(item) })
+            }
+        }
+        group("incoming", "提到本文")
+        group("outgoing", "本文引用")
+        for (link in extras) {
+            val kind = when (link.type) {
+                "table" -> if (link.id == "ledger") "收支表" else "数据表"
+                "block" -> "段落所属笔记"
+                else -> "笔记"
+            }
+            val target = if (link.type == "note") link.id else "${link.type}:${link.id}"
+            choices.add("$kind　${link.label.ifBlank { link.id.takeLast(8) }}" to {
+                openLocalLink(target, note, privateNote)
+            })
+        }
+        if (choices.isEmpty()) {
+            toast(if (privateNote) "本文还没有引用。" else "暂无双向链接。在正文输入 [[ 可搜索笔记和日期。")
+            return@worker
+        }
+        showDialog(AlertDialog.Builder(this).setTitle(if (privateNote) "本文引用" else "双向链接")
+            .setIcon(lineIcon("link"))
+            .setItems(choices.map { it.first }.toTypedArray()) { _, index ->
+                if (authForeground && vault == vaultId && unchanged()) choices[index].second()
+            }.setNegativeButton("关闭", null))
+    }
 }
 
 internal fun MainActivity.insertNoteReference(insert: (String) -> Unit) {

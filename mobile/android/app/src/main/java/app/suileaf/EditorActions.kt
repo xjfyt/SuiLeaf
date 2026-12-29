@@ -37,7 +37,7 @@ internal fun MainActivity.noteAction(
             fun protect(next: String?) {
                 perform(json("op" to "protect", "id" to id, "rev" to rev,
                     "oldPassword" to password, "newPassword" to next)) {
-                    rememberNote("")
+                    forgetDirectoryNote(id)
                     toast(if (next == null) "已解除单篇密码" else "已锁定")
                     back()
                 }
@@ -83,7 +83,7 @@ internal fun MainActivity.noteAction(
         4 -> showDialog(AlertDialog.Builder(this).setTitle("移入回收站？").setIcon(lineIcon("trash", 22, Danger))
             .setMessage("可在回收站恢复这篇笔记。")
             .setNegativeButton("取消", null).setPositiveButton("移入") { _, _ ->
-                perform(operation("delete")) { rememberNote(""); back() }
+                perform(operation("delete")) { forgetDirectoryNote(id); back() }
             })
     }
 }

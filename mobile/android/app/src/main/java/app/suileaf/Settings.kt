@@ -93,6 +93,7 @@ internal fun MainActivity.renderSettings() {
         mapOf("blue" to "蓝色", "teal" to "青色", "violet" to "紫色", "rose" to "玫红")
     ) { updateAppearance(appearanceMode, it) }
     settingsGroup(body, "外观", modeRow, accentRow)
+    settingsGroup(body, "写作", settingRow("日记模板", "calendar") { editDailyTemplate() })
     val summary = text("正在读取同步状态", 16, Ink, true).apply {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
