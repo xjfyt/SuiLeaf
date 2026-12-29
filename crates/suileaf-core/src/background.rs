@@ -11,60 +11,125 @@ use std::{
     time::{Duration, Instant},
 };
 use suileaf_store::Vault;
+use uuid::Uuid;
+
+#[cfg(test)]
+mod tests;
 
 const PROFILE: &str = "s3Profile";
 const TARGET: [&str; 5] = ["endpoint", "bucket", "prefix", "region", "pathStyle"];
 const CREDENTIALS: [&str; 2] = ["accessKey", "secretKey"];
 
-pub(super) fn settings(vault: &Vault) -> Result<Value> {
-    let mut cfg = vault.get_local(PROFILE)?.unwrap_or_default();
-    let mut visible = json!({"autoSync":cfg["autoSync"]==true});
-    for k in TARGET {
-        if !cfg[k].is_null() {
-            visible[k] = cfg[k].take()
+/// 配置只在本机读取，连打开连接或启动工作线程失败的路径也要擦除密钥。
+struct Profile(Value);
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        wipe(&mut self.0);
+    }
+}
+
+impl Profile {
+    fn read(vault: &Vault) -> Result<Self> {
+        Ok(Self(vault.get_local(PROFILE)?.unwrap_or_default()))
+    }
+
+    fn revision(&self) -> Option<&str> {
+        // 老版本未保存修订。首次改动后换成随机标识，绝不从密钥派生。
+        self.0["endpoint"].as_str()?;
+        Some(self.0["syncRevision"].as_str().unwrap_or("legacy"))
+    }
+
+    fn check_revision(&self, req: &Value) -> Result<()> {
+        ensure!(
+            self.revision() == req["syncRevision"].as_str(),
+            "同步设置已变化，请重新打开设备同步"
+        );
+        Ok(())
+    }
+
+    fn save(&mut self, vault: &mut Vault, same: bool) -> Result<()> {
+        suileaf_sync::validate_config(&self.0)
+            .context("请检查 HTTPS 地址、桶名、专用前缀、区域和凭据")?;
+        self.0["syncRevision"] = json!(Uuid::new_v4().to_string());
+        if same {
+            vault.set_local(PROFILE, &self.0)
+        } else {
+            vault.set_local_batch(&[(PROFILE, &self.0), ("lastSync", &Value::Null)])
         }
     }
-    wipe(&mut cfg);
+}
+
+pub(super) fn settings(vault: &Vault) -> Result<Value> {
+    let mut cfg = Profile::read(vault)?;
+    let mut visible = json!({"autoSync":cfg.0["autoSync"]==true});
+    if let Some(revision) = cfg.revision() {
+        visible["syncRevision"] = json!(revision);
+    }
+    for k in TARGET {
+        if !cfg.0[k].is_null() {
+            visible[k] = cfg.0[k].take()
+        }
+    }
     Ok(visible)
+}
+
+/// 兼容既有配置命令。新版宿主还会提交打开连接表单时的库和配置标识。
+pub(super) fn check_scope(vault: &Vault, req: &Value) -> Result<()> {
+    if let Some(id) = req.get("vaultId") {
+        ensure!(id == vault.vault_id(), "笔记库已切换，请重新打开设备同步");
+    }
+    if let Some(rev) = req.get("syncRevision") {
+        ensure!(rev.is_string() || rev.is_null(), "同步配置标识无效");
+        Profile::read(vault)?.check_revision(req)?;
+    }
+    Ok(())
+}
+
+/// 开关只授权改变这台设备的调度。不能借开关提交新地址、凭据或其他配置。
+pub(super) fn set_auto_sync(vault: &mut Vault, req: &Value) -> Result<()> {
+    ensure!(
+        req["vaultId"] == vault.vault_id(),
+        "笔记库已切换，请重新打开设备同步"
+    );
+    ensure!(
+        req["syncRevision"].is_string() && req.as_object().is_some_and(|o| o.len() == 4),
+        "请使用当前设备的同步开关"
+    );
+    let enabled = req["autoSync"].as_bool().context("请选择自动同步方式")?;
+    let mut cfg = Profile::read(vault)?;
+    ensure!(cfg.revision().is_some(), "请先配置同步");
+    cfg.check_revision(req)?;
+    cfg.0["autoSync"] = json!(enabled);
+    cfg.save(vault, true)
 }
 
 pub(super) fn configure(vault: &mut Vault, input: Option<&Value>) -> Result<()> {
     let Some(input) = input else {
         return vault.set_local_batch(&[(PROFILE, &Value::Null), ("lastSync", &Value::Null)]);
     };
-    let mut cfg = json!({"autoSync":input["autoSync"]==true});
+    let mut cfg = Profile(json!({"autoSync":input["autoSync"]==true}));
     for k in TARGET.into_iter().chain(CREDENTIALS) {
-        cfg[k] = input[k].clone()
+        cfg.0[k] = input[k].clone()
     }
-    if cfg["pathStyle"].is_null() {
-        cfg["pathStyle"] = json!(true)
+    if cfg.0["pathStyle"].is_null() {
+        cfg.0["pathStyle"] = json!(true)
     }
-    if cfg["region"].is_null() {
-        cfg["region"] = json!("us-east-1")
+    if cfg.0["region"].is_null() {
+        cfg.0["region"] = json!("us-east-1")
     }
-    let mut old = vault.get_local(PROFILE)?.unwrap_or_default();
-    let same = TARGET.iter().all(|key| cfg[*key] == old[*key]);
+    let mut old = Profile::read(vault)?;
+    let same = TARGET.iter().all(|key| cfg.0[*key] == old.0[*key]);
     if same
         && CREDENTIALS
             .iter()
-            .all(|key| cfg[*key].is_null() || cfg[*key] == "")
+            .all(|key| cfg.0[*key].is_null() || cfg.0[*key] == "")
     {
         for k in CREDENTIALS {
-            cfg[k] = old[k].take()
+            cfg.0[k] = old.0[k].take()
         }
     }
-    wipe(&mut old);
-    let outcome = (|| {
-        suileaf_sync::validate_config(&cfg)
-            .context("请检查 HTTPS 地址、桶名、专用前缀、区域和凭据")?;
-        if same {
-            vault.set_local(PROFILE, &cfg)
-        } else {
-            vault.set_local_batch(&[(PROFILE, &cfg), ("lastSync", &Value::Null)])
-        }
-    })();
-    wipe(&mut cfg);
-    outcome
+    cfg.save(vault, same)
 }
 
 struct Job {
@@ -103,26 +168,30 @@ impl Worker {
     }
 
     pub(super) fn begin(&mut self, vault: &Vault, manual: bool) -> Result<()> {
+        self.begin_with(vault, manual, suileaf_sync::sync_cancellable)
+    }
+
+    fn begin_with(
+        &mut self,
+        vault: &Vault,
+        manual: bool,
+        exchange: impl FnOnce(&mut Vault, &Value, &AtomicBool) -> Result<Value> + Send + 'static,
+    ) -> Result<()> {
         if self.busy() || (!manual && self.next.is_some_and(|t| Instant::now() < t)) {
             return Ok(());
         }
-        let mut config = vault.get_local(PROFILE)?.unwrap_or_default();
-        if !manual && config["autoSync"] != true {
-            wipe(&mut config);
+        let config = Profile::read(vault)?;
+        if !manual && (!vault.has_password() || config.0["autoSync"] != true) {
             return Ok(());
         }
-        ensure!(config.is_object(), "请先配置同步");
+        ensure!(config.0.is_object(), "请先配置同步");
         let mut connection = vault.fork()?;
         let vault_id = vault.vault_id().to_owned();
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = cancelled.clone();
         let handle = Builder::new()
             .name("suileaf-sync".into())
-            .spawn(move || {
-                let result = suileaf_sync::sync_cancellable(&mut connection, &config, &flag);
-                wipe(&mut config);
-                result
-            })
+            .spawn(move || exchange(&mut connection, &config.0, &flag))
             .context("无法启动同步线程")?;
         self.error = None;
         self.job = Some(Job {
