@@ -51,7 +51,7 @@ pub(super) fn op_name(code: &str) -> &'static str {
         .unwrap_or_default()
 }
 
-fn new_table(title: &str, first: &str) -> Result<Value> {
+pub(crate) fn new_table(title: &str, first: &str) -> Result<Value> {
     if title.trim().is_empty() {
         bail!("请输入标题")
     }

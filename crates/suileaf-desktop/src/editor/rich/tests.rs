@@ -204,3 +204,137 @@ fn repainting_a_new_scheme_refreshes_layout_and_preserves_pixels() {
     }
     theme::configure(&json!({}));
 }
+
+#[test]
+fn column_preview_reflows_only_its_table_and_keeps_markdown_untouched() {
+    let mut renderer = canvas();
+    let mut rich = Rich::default();
+    let area = Rect::new(46.0, 57.0, 480.0, 440.0);
+    let text = "标题\n\n| 日期 | 金额 |\n| :---------- | ---------------: |\n| 今天 | 12 |\n\n\
+        | 日期 | 金额 |\n| :--- | ---: |\n| 今天 | 12 |";
+    let mut scroll = 0.0;
+    let mut paint = |rich: &mut Rich, source: &str| {
+        renderer.draw(|frame| {
+            rich.paint(frame, area, source, 0, 0, false, "", &mut scroll, false);
+        });
+    };
+    paint(&mut rich, text);
+    let first = text.find("今天").expect("first row");
+    let second = text.rfind("今天").expect("second table");
+    let fixed = rich.table_span(first).expect("fixed table");
+    let block = fixed.block;
+    assert_eq!(&*fixed.cols, &[80., 120.]);
+    let automatic = rich
+        .table_span(second)
+        .expect("automatic table")
+        .cols
+        .clone();
+    assert_ne!(&*automatic, &[80., 120.]);
+    for width in [144., 208.] {
+        rich.preview_widths(block, Some(vec![width, 120.]));
+        paint(&mut rich, text);
+        assert_eq!(&*rich.table_span(first).unwrap().cols, &[width, 120.]);
+        assert_eq!(rich.table_span(second).unwrap().cols, automatic);
+        assert_eq!(rich.doc.rope.to_string(), text);
+    }
+    rich.preview_widths(block, None);
+    paint(&mut rich, text);
+    assert_eq!(&*rich.table_span(first).unwrap().cols, &[80., 120.]);
+
+    let auto_block = rich.table_span(second).unwrap().block;
+    rich.preview_widths(auto_block, Some(vec![112., 144.]));
+    paint(&mut rich, text);
+    assert_eq!(&*rich.table_span(second).unwrap().cols, &[112., 144.]);
+    rich.preview_widths(auto_block, None);
+    paint(&mut rich, text);
+    assert_eq!(rich.table_span(second).unwrap().cols, automatic);
+
+    // 仅分隔符改变，表格的可见内容哈希可能相同。缓存仍须刷新列宽。
+    rich.invalidate();
+    assert!(rich.table_span(first).is_none());
+    let updated = text.replacen(":----------", ":------------", 1);
+    paint(&mut rich, &updated);
+    assert_eq!(&*rich.table_span(first + 2).unwrap().cols, &[96., 120.]);
+    assert_eq!(rich.table_span(second + 2).unwrap().cols, automatic);
+}
+
+#[test]
+fn divider_and_empty_cell_hits_use_the_clipped_scrolled_grid() {
+    let mut renderer = canvas();
+    let mut rich = Rich::default();
+    let area = Rect::new(83.0, 42.0, 200.0, 370.0);
+    let text = "开头\r\n\r\n| 甲 | 乙 | 丙 |\r\n| --------------- | -------------------- | ---------------- |\r\n| 文件 |  | 其他 |";
+    let mut scroll = 0.0;
+    let mut paint = |rich: &mut Rich, renderer: &mut Renderer| {
+        renderer.draw(|frame| {
+            rich.paint(frame, area, text, 0, 0, false, "", &mut scroll, false);
+        });
+    };
+    paint(&mut rich, &mut renderer);
+    let row = text.find("文件").unwrap();
+    let table = rich.table_span(row).expect("wide table");
+    let x = table.rect.x + 120.0;
+    let y = table.rect.y + table.rows[0] * 0.5;
+    assert_eq!(rich.table_divider(x, y).unwrap().1, 0);
+    assert!(rich.table_divider(x, table.rect.y + 1.0).is_none());
+    assert!(rich.table_divider(x + 160., y).is_none());
+    let pixel = |renderer: &Renderer| {
+        let image = renderer.image().expect("rendered frame");
+        image.pixels[y as usize * image.width as usize + x as usize]
+    };
+    let before = pixel(&renderer);
+    assert!(rich.hover_divider(Some((x, y))));
+    assert!(!rich.hover_divider(Some((x + 1., y))));
+    paint(&mut rich, &mut renderer);
+    assert_ne!(pixel(&renderer), before);
+    assert!(rich.hover_divider(None));
+
+    assert!(rich.scroll_table(x, y, 160.));
+    assert!(rich.table_divider(x, y).is_none());
+    paint(&mut rich, &mut renderer);
+    let mut zones = vec![];
+    rich.column_zones(&mut zones);
+    assert_eq!(zones.len(), 1);
+    assert!(zones[0].contains(x, y));
+    let (hit, col) = rich.table_divider(x, y).expect("second boundary");
+    assert_eq!(col, 1);
+    assert_eq!(hit.visible.x, area.x);
+    assert_eq!(hit.rect.x, area.x - 160.);
+    let body_y = hit.rect.y + hit.rows[0] + hit.rows[1] * 0.5;
+    let caret = rich.hit(x - 60., body_y);
+    assert_eq!(caret, text.find("|  |").unwrap() + 2);
+
+    let clipped = Rect::new(area.x, area.y, area.w, 28.);
+    let mut offset = body_y - area.y - 10.;
+    renderer.draw(|frame| {
+        rich.paint(frame, clipped, text, 0, 0, false, "", &mut offset, false);
+    });
+    assert!(rich.table_divider(x, clipped.y - 1.).is_none());
+    assert_eq!(rich.table_divider(x, clipped.y + 2.).unwrap().1, 1);
+    assert!(rich.table_divider(x, clipped.bottom()).is_none());
+    rich.invalidate();
+    zones.clear();
+    rich.column_zones(&mut zones);
+    assert!(zones.is_empty());
+}
+
+#[test]
+fn table_cards_refresh_on_title_change_and_forget_missing_or_revoked_titles() {
+    use plinth_typeset::{ImageMetrics, NoteEmbed};
+    let mut rich = Rich::default();
+    rich.doc.settle("![[table:t1]]");
+    let title = NoteEmbed::Found("打开数据表/行程.md".into());
+    let titles = std::rc::Rc::new(std::collections::HashMap::from([(
+        "t1".to_owned(),
+        title.clone(),
+    )]));
+    assert!(rich.set_table_titles(Some(&titles)));
+    assert_eq!(rich.doc.assets.note_embed("table:t1"), Some(&title));
+    assert_eq!(rich.doc.assets.note_embed("table:../t1"), None);
+    let same = std::rc::Rc::new((*titles).clone());
+    assert!(!rich.set_table_titles(Some(&same)));
+    assert!(!rich.set_table_titles(Some(&same)));
+    assert!(rich.set_table_titles(None));
+    assert_ne!(rich.doc.assets.note_embed("table:t1"), Some(&title));
+    assert!(!rich.set_table_titles(None));
+}

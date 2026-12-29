@@ -17,7 +17,7 @@ use plinth_theme::{QuoteStyle, TableStyle, TypesetStyle};
 use plinth_typeset::{ImageMetrics, ImageStatus, NoteEmbed};
 use ropey::Rope;
 
-use super::{Image, appearance::Appearance};
+use super::{Image, appearance::Appearance, tables::Widths};
 
 pub(super) const BASE: f32 = 17.0;
 pub(super) const LINE_HEIGHT: f32 = 1.72;
@@ -44,6 +44,7 @@ const STYLE: TypesetStyle = {
 #[derive(Default)]
 pub(super) struct Assets {
     pub(super) images: HashMap<PathBuf, Image>,
+    pub(super) table_titles: Option<crate::tree::TableTitles>,
     pub(super) revision: u64,
 }
 
@@ -67,7 +68,15 @@ impl ImageMetrics for Assets {
         static NOTE: LazyLock<NoteEmbed> =
             LazyLock::new(|| NoteEmbed::Found(PathBuf::from("打开笔记/关联笔记")));
         if let Some(id) = url.strip_prefix("table:") {
-            valid_id(id).then_some(&*TABLE)
+            if !valid_id(id) {
+                return None;
+            }
+            Some(
+                self.table_titles
+                    .as_ref()
+                    .and_then(|names| names.get(id))
+                    .unwrap_or(&TABLE),
+            )
         } else {
             valid_id(url).then_some(&*NOTE)
         }
@@ -93,6 +102,7 @@ pub(super) struct Document {
     pub(super) assets: Assets,
     pub(super) appearance: Appearance,
     pub(super) has_table_embed: bool,
+    pub(super) widths: Widths,
     memo: Memo,
     toggled: HashSet<u64>,
 }
@@ -108,6 +118,7 @@ impl Default for Document {
             assets: Assets::default(),
             appearance: Appearance::default(),
             has_table_embed: false,
+            widths: Widths::default(),
             memo: Memo::default(),
             toggled: HashSet::new(),
         }
@@ -189,6 +200,9 @@ impl Document {
             rope: &self.rope,
             edit,
         });
+        if let Some(parsed) = self.session.parsed.as_deref() {
+            self.widths.settle(source, parsed);
+        }
         true
     }
 
@@ -255,14 +269,23 @@ impl Document {
             base_embeds_rev: 0,
         };
         if let Some(laid) = self.session.layout.as_mut().filter(|l| l.key == key) {
-            if laid.matches_frame(key, serial, live_key.as_ref(), 0, 0, &near, area.h) {
+            if laid.matches_frame(
+                key,
+                serial,
+                live_key.as_ref(),
+                0,
+                self.widths.revision,
+                &near,
+                area.h,
+            ) {
                 return;
             }
-            if laid.can_resume(key, serial, live_key.as_ref(), 0, 0) {
+            if laid.can_resume(key, serial, live_key.as_ref(), 0, self.widths.revision) {
                 laid.refresh_near(
                     layout_input(
                         &self.rope,
                         &self.assets,
+                        &self.widths,
                         &self.toggled,
                         &self.appearance,
                         &token,
@@ -281,6 +304,7 @@ impl Document {
                     layout_input(
                         &self.rope,
                         &self.assets,
+                        &self.widths,
                         &self.toggled,
                         &self.appearance,
                         &token,
@@ -308,6 +332,7 @@ impl Document {
             layout_input(
                 &self.rope,
                 &self.assets,
+                &self.widths,
                 &self.toggled,
                 &self.appearance,
                 &token,
@@ -328,9 +353,11 @@ impl Document {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn layout_input<'a>(
     rope: &'a Rope,
     assets: &'a Assets,
+    widths: &'a Widths,
     toggled: &'a HashSet<u64>,
     appearance: &'a Appearance,
     token: &'a dyn Fn(TokenKind) -> Color,
@@ -354,8 +381,8 @@ fn layout_input<'a>(
         checked: true,
         properties: None,
         decorations: None,
-        table_widths: None,
-        table_widths_rev: 0,
+        table_widths: (!widths.values.is_empty()).then_some(&widths.values),
+        table_widths_rev: widths.revision,
         base_embeds: None,
         base_embeds_rev: 0,
         source_drawer: None,

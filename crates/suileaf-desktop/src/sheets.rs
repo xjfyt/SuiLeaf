@@ -1,6 +1,7 @@
 //! 表格笔记。正文引用、笔记树和内置收支表共用此面板。
 
 mod configure;
+pub(crate) use configure::new_table;
 mod forms;
 mod grid;
 mod home;

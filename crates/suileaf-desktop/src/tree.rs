@@ -13,6 +13,10 @@ use winit::keyboard::{Key, NamedKey};
 use crate::ui::*;
 use model::{Kind, Model, Row};
 
+/// 数据表卡片只分享本次可见标题，不再请求正文、行或附件。
+pub(crate) type TableTitles =
+    std::rc::Rc<std::collections::HashMap<String, plinth_typeset::NoteEmbed>>;
+
 const FIELD: &str = "tree.title";
 const DRAFT: &str = "draft";
 
@@ -40,6 +44,14 @@ pub struct SidebarTree {
 }
 
 impl SidebarTree {
+    pub fn table_titles(&self, ctx: &Ctx) -> Option<&TableTitles> {
+        (ctx.status["unlocked"] == true
+            && !ctx.sidebar_dirty
+            && self.vault_id.is_string()
+            && self.vault_id == ctx.status["vaultId"])
+            .then_some(&self.model.table_titles)
+    }
+
     pub fn refresh(&mut self, ctx: &mut Ctx) -> Result<()> {
         if ctx.status["unlocked"] != true || self.vault_id != ctx.status["vaultId"] {
             self.cancel(ctx);

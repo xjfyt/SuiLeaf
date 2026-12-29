@@ -355,6 +355,7 @@ impl Index {
 
 #[derive(Default)]
 pub(super) struct Model {
+    pub(super) table_titles: super::TableTitles,
     items: Vec<Row>,
     /// 只有独立的未归档笔记可以从根节点去重。父文档和子文档须保留完整的层级关系。
     recent_roots: Vec<String>,
@@ -432,7 +433,20 @@ impl Model {
             sheets.push(Row::document(raw, Kind::Table)?);
         }
         sheets.sort_unstable_by(|a, b| a.label.cmp(&b.label).then(a.id.cmp(&b.id)));
+        let titles = std::rc::Rc::make_mut(&mut model.table_titles);
         for sheet in sheets {
+            if !sheet.locked {
+                // Plinth 取 file_stem 绘制卡片。虚拟父级固定，保留标题中的点号，
+                // 替换目录分隔符和盘符，任何平台都不把标题当成真实路径。
+                let label = sheet
+                    .label
+                    .replace('/', "／")
+                    .replace('\\', "＼")
+                    .replace(':', "：");
+                let card =
+                    plinth_typeset::NoteEmbed::Found(format!("打开数据表/{label}.md").into());
+                titles.insert(sheet.id.clone(), card);
+            }
             index.add(sheet)?;
         }
         index.flatten(&mut model.items);
@@ -513,6 +527,27 @@ mod tests {
 
     fn rows(model: &Model, closed: &[&str]) -> Vec<Row> {
         model.rows(&closed.iter().map(|key| (*key).to_owned()).collect())
+    }
+
+    #[test]
+    fn table_cards_share_only_visible_titles_as_single_components() -> Result<()> {
+        let model = Model::build(
+            &json!([]),
+            &json!([
+                {"kind":"table","id":"sheet","title":"../C:\\行程.12"},
+                {"kind":"table","id":"private","locked":true,"title":"锁定"},
+                {"kind":"table","id":"removed","deleted":true,"title":"回收"},
+                {"kind":"table","id":"conflict","conflict":true,"title":"冲突"}
+            ]),
+            &json!([]),
+        )?;
+        assert_eq!(model.table_titles.len(), 1);
+        let plinth_typeset::NoteEmbed::Found(label) = &model.table_titles["sheet"] else {
+            panic!("没有可见的表名");
+        };
+        assert_eq!(label.parent(), Some(std::path::Path::new("打开数据表")));
+        assert_eq!(label.file_stem().unwrap(), "..／C：＼行程.12");
+        Ok(())
     }
 
     #[test]

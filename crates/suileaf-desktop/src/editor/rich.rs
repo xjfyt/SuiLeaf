@@ -5,13 +5,14 @@ mod appearance;
 mod input;
 mod layout;
 mod painting;
+mod tables;
 #[cfg(test)]
 mod tests;
 
 use std::{cell::Cell, path::PathBuf, sync::Arc};
 
 use plinth_render::{FontKind, Frame, Rect};
-use plinth_richtext::{Laid, Point, ScrollFollow, follow_caret_scroll};
+use plinth_richtext::{Laid, Point, ScrollFollow, TableHit, follow_caret_scroll};
 use plinth_typeset::Item;
 use zeroize::Zeroize;
 
@@ -46,6 +47,8 @@ pub(super) struct Rich {
     area: Rect,
     scroll: f32,
     hits: Vec<(Rect, Target)>,
+    tables: Vec<TableHit>,
+    hovered: Option<(usize, usize)>,
     indices: Vec<u32>,
     upstream: Cell<Option<usize>>,
 }
@@ -67,6 +70,25 @@ impl Rich {
         self.valid = false;
         self.upstream.set(None);
         self.hits.clear();
+        self.tables.clear();
+        self.hovered = None;
+    }
+
+    pub(super) fn set_table_titles(&mut self, titles: Option<&crate::tree::TableTitles>) -> bool {
+        let old = &mut self.doc.assets.table_titles;
+        if matches!((&old, titles), (Some(a), Some(b)) if std::rc::Rc::ptr_eq(a,b))
+            || (old.is_none() && titles.is_none())
+        {
+            return false;
+        }
+        // 侧栏也随正文保存更新。只有标题变化且正文引用了数据表才需要重排。
+        let reflow = self.doc.has_table_embed && old.as_ref() != titles;
+        *old = titles.cloned();
+        if reflow {
+            self.doc.assets.revision = self.doc.assets.revision.wrapping_add(1);
+            self.invalidate();
+        }
+        reflow
     }
 
     /// 仅缓存有效附件 ID 和完整 RGBA 像素。替换或离开笔记时清理旧像素。
@@ -114,8 +136,12 @@ impl Rich {
         let palette = self.doc.appearance.palette;
         self.valid = false;
         self.hits.clear();
+        self.tables.clear();
         if changed || self.area.w != area.w || self.upstream.get() != Some(caret) {
             self.upstream.set(None);
+        }
+        if self.area != area || self.scroll != *scroll {
+            self.hovered = None;
         }
         self.area = area;
         let preedit = if focused { preedit } else { "" };
@@ -165,6 +191,7 @@ impl Rich {
         frame.within(area, |frame| {
             frame.rect_clipped(area, palette.bg, 0.0, area);
             self.draw_blocks(frame, caret, anchor, &palette);
+            self.draw_divider(frame, &palette);
             let mut cursor = self.cursor_rect(position);
             if focused && !marked.is_empty() {
                 cursor = draw_composition(frame, area, cursor, marked, &palette);
@@ -214,6 +241,31 @@ impl Rich {
                 let x = left - offset;
                 painting::draw(frame, item, x, top, clip, &self.doc.assets.images, palette);
                 let (rect, target) = match item {
+                    Item::Table {
+                        rect,
+                        aligns,
+                        cols,
+                        rows,
+                        ..
+                    } if self.doc.widths.editable.contains(&i) => {
+                        let rect = at(*rect, x, top);
+                        let visible = rect.intersect(clip);
+                        if visible.w > 0.0
+                            && visible.h > 0.0
+                            && let Some(range) = laid.block_range(i)
+                        {
+                            self.tables.push(TableHit {
+                                block: i,
+                                range: range.clone(),
+                                rect,
+                                visible,
+                                cols: Arc::clone(cols),
+                                rows: Arc::clone(rows),
+                                aligns: Arc::clone(aligns),
+                            });
+                        }
+                        continue;
+                    }
                     Item::Link { rect, url, .. } => (*rect, Target::Address(Arc::clone(url))),
                     Item::Check { rect, source, .. } => {
                         let Some(range) = laid.block_range(i) else {
