@@ -9,6 +9,7 @@ struct MarkdownPreview: View {
     let onNote: (String) -> Void
     let onTable: (String) -> Void
     let loadImage: (String) async -> Data?
+    var onReady: () -> Void = {}
 
     @Environment(\.openURL) private var openURL
     @ScaledMetric(relativeTo: .body) private var paragraphSpacing: CGFloat = 13
@@ -31,6 +32,7 @@ struct MarkdownPreview: View {
                 ProgressView().frame(maxWidth: .infinity)
             }
         }
+        .scrollTargetLayout()
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
         .lineSpacing(leading)
@@ -58,6 +60,8 @@ struct MarkdownPreview: View {
             guard !Task.isCancelled else { return }
             blocks = parsed
             renderedSource = source
+            await Task.yield()
+            if !Task.isCancelled { onReady() }
         }
     }
 
@@ -115,8 +119,8 @@ struct MarkdownPreview: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, CGFloat(indent) * 8)
-        case .table(let header, let alignment, let rows):
-            PreviewTable(header: header, alignment: alignment, rows: rows)
+        case .table(let header, let alignment, let rows, let widths):
+            PreviewTable(header: header, alignment: alignment, rows: rows, widths: widths)
         case .dataTable(let id, _):
             let table = tables.first {
                 $0.string("id") == id && !$0.flag("locked") && !$0.flag("deleted")
@@ -194,6 +198,13 @@ enum PreviewRoute: Equatable {
             guard url.absoluteString.hasPrefix("asset://") else { return }
             let value = String(url.absoluteString.dropFirst("asset://".count))
             if PreviewInline.validID(value) { self = .asset(value) }
+        case "note", "suileaf":
+            guard url.query == nil, url.fragment == nil, url.port == nil else { return }
+            let raw = url.absoluteString
+            let prefix = url.scheme == "note" ? "note://" : "suileaf://note/"
+            if raw.hasPrefix(prefix), PreviewInline.validID(String(raw.dropFirst(prefix.count))) {
+                self = .note(raw)
+            }
         case "suileaf-note":
             guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
                   parts.host == "local", parts.port == nil, parts.path.isEmpty, parts.fragment == nil,

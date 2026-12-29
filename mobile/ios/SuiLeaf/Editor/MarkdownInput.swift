@@ -106,6 +106,13 @@ final class MarkdownTools: ObservableObject {
     @Published var composing = false
     @Published var hasFocus = false
     @Published var offeringCommands = false
+    @Published var insertionPoint: Int?
+    @Published var tableSession: MarkdownTableSession?
+
+    func presentTable() {
+        guard let input, let session = MarkdownTableSession(input) else { return }
+        tableSession = session
+    }
 
     func trackSlash(in view: UITextView) {
         let current = view.markedTextRange == nil && view.singleSelection.flatMap {
@@ -186,6 +193,12 @@ struct MarkdownInput: UIViewRepresentable {
 
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
         coordinator.invalidateMenu()
+        let tools = coordinator.owner.tools
+        Task { @MainActor [weak tools, weak view] in
+            guard let tools else { return }
+            if tools.tableSession?.input === view { tools.tableSession = nil }
+            if tools.input === view { tools.insertionPoint = nil }
+        }
         view.delegate = nil
         view.undoManager?.removeAllActions()
         view.text = ""
@@ -199,7 +212,7 @@ struct MarkdownInput: UIViewRepresentable {
 
         func invalidateMenu() { menuVersion &+= 1 }
 
-        private func canApply(in view: UITextView, range: NSRange) -> Bool {
+        func canApply(in view: UITextView, range: NSRange) -> Bool {
             !owner.readOnly && owner.canFormat() && !owner.tools.composing
                 && owner.tools.input === view && view.delegate === self
                 && view.isEditable && view.markedTextRange == nil
@@ -225,6 +238,13 @@ struct MarkdownInput: UIViewRepresentable {
             var sections = [UIMenuElement]()
             if range.length > 0 { sections.append(group([.bold, .italic, .strike, .code, .link])) }
             sections.append(group([.heading, .todo, .list, .quote]))
+            if range.length == 0 {
+                sections.append(UIAction(title: "表格", image: UIImage(systemName: "tablecells")) { [weak self, weak view] _ in
+                    guard let self, let view, self.menuVersion == version,
+                          self.canApply(in: view, range: range) else { return }
+                    self.owner.tools.presentTable()
+                })
+            }
             let format = UIMenu(title: "格式", image: UIImage(systemName: "textformat"), children: sections)
             var menu = suggestedActions
             menu.insert(format, at: min(1, menu.count))
@@ -233,18 +253,31 @@ struct MarkdownInput: UIViewRepresentable {
 
         func textViewDidBeginEditing(_ view: UITextView) {
             owner.tools.hasFocus = true
+            refreshCaret(view)
         }
         func textViewDidEndEditing(_ view: UITextView) {
             invalidateMenu()
             commit(view)
             owner.tools.hasFocus = false
+            refreshCaret(view)
             owner.tools.offeringCommands = false
         }
         func textViewDidChange(_ view: UITextView) {
             invalidateMenu()
             commit(view)
         }
+        private func refreshCaret(_ view: UITextView) {
+            Task { @MainActor [weak self, weak view] in
+                guard let self, let view, self.owner.tools.input === view, view.delegate === self else { return }
+                let range = view.singleSelection
+                let caret = view.isFirstResponder && view.isEditable && view.markedTextRange == nil
+                    && range?.length == 0 ? range?.location : nil
+                if self.owner.tools.insertionPoint != caret { self.owner.tools.insertionPoint = caret }
+            }
+        }
+
         func textViewDidChangeSelection(_ view: UITextView) {
+            refreshCaret(view)
             invalidateMenu()
             if view.isFirstResponder { owner.tools.trackSlash(in: view) }
             // 某些输入法在选词结束时只改变选区。
@@ -254,6 +287,7 @@ struct MarkdownInput: UIViewRepresentable {
         }
 
         private func commit(_ view: UITextView) {
+            refreshCaret(view)
             if view.isFirstResponder { owner.tools.trackSlash(in: view) }
             let marked = view.markedTextRange != nil
             if marked != owner.tools.composing { owner.tools.composing = marked }
@@ -267,6 +301,8 @@ struct MarkdownBar<InsertActions: View>: View {
     let attach: () -> Void
     let addLink: () -> Void
     let addTable: () -> Void
+    let createTable: () -> Void
+    @State private var pendingLink: (MarkdownTableSession, Bool)?
     @ViewBuilder let insertActions: () -> InsertActions
     @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -329,6 +365,15 @@ struct MarkdownBar<InsertActions: View>: View {
             .font(.body.weight(.medium))
             .tint(.pine)
         }
+        .sheet(item: $tools.tableSession, onDismiss: {
+            defer { pendingLink = nil }
+            guard let (session, create) = pendingLink, session.prepareReference() else { return }
+            if create { createTable() } else { addTable() }
+        }) { session in
+            MarkdownTablePanel(session: session) { create in
+                pendingLink = (session, create)
+            }
+        }
         .frame(maxWidth: 780)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -354,9 +399,7 @@ struct MarkdownBar<InsertActions: View>: View {
     private var actions: [Tool] {
         [
             format(.todo),
-            Tool("普通表格", "tablecells") {
-                tools.apply(.insert("\n| 项目 | 说明 |\n| --- | --- |\n|  |  |\n"))
-            },
+            Tool("表格", "tablecells", tools.presentTable),
             Tool("附件", "paperclip", attach),
             Tool("文档引用", "doc.on.doc", addLink),
             format(.bold),
@@ -417,7 +460,7 @@ struct MarkdownBar<InsertActions: View>: View {
                 case "标题": tools.replaceSlash(with: "## ")
                 case "待办": tools.replaceSlash(with: "- [ ] ")
                 case "引用": tools.replaceSlash(with: "> ")
-                case "表格": tools.replaceSlash(with: "| 项目 | 说明 |\n| --- | --- |\n|  |  |")
+                case "表格": tools.presentTable()
                 default: tools.replaceSlash(with: "```\n\n```")
                 }
             } label: {

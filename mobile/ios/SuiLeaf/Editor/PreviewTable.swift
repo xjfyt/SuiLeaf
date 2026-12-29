@@ -60,6 +60,7 @@ struct PreviewTable: View {
     let header: [String]
     let alignment: [PreviewBlock.Column]
     let rows: [[String]]
+    let widths: [Int]
     @ScaledMetric(relativeTo: .subheadline) private var cellWidth: CGFloat = 134
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.accessibilityReduceTransparency) private var opaque
@@ -219,7 +220,7 @@ struct PreviewTable: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 10)
                     .containerRelativeFrame(.horizontal, alignment: align == .left ? .leading : align == .right ? .trailing : .center) { available, _ in
-                        max(minimumWidth, available / columnCount)
+                        widths.indices.contains(index) ? CGFloat(widths[index]) : max(minimumWidth, available / columnCount)
                     }
                     .accessibilityAddTraits(heading ? .isHeader : [])
             }

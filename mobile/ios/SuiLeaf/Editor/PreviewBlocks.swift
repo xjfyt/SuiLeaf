@@ -10,7 +10,7 @@ enum PreviewBlock: Equatable, Sendable {
     case rule
     case code(language: String, source: String)
     case item(indent: Int, marker: String, text: String)
-    case table(header: [String], alignment: [Column], rows: [[String]])
+    case table(header: [String], alignment: [Column], rows: [[String]], widths: [Int] = [])
     case asset(id: String, description: String)
     case dataTable(id: String, label: String)
 
@@ -66,18 +66,22 @@ enum PreviewBlock: Equatable, Sendable {
             }
             if index < lines.count, text.contains("|"), lines[index].contains("|"),
                lines[index].contains("-") {
-                let header = cells(text)
+                let title = MarkdownTable.Line(text, decoding: true)
+                let header = title.cells
                 let markers = cells(lines[index])
                 let columns = markers.compactMap(column)
-                if !header.isEmpty && columns.count == markers.count && header.count == columns.count {
+                if title.hasSeparator && !header.isEmpty && columns.count == markers.count && header.count == columns.count {
                     index += 1
                     var rows: [[String]] = []
                     while index < lines.count, lines[index].contains("|") {
                         guard !Task.isCancelled else { return [] }
-                        rows.append(cells(lines[index]))
+                        let line = MarkdownTable.Line(lines[index], decoding: true)
+                        guard line.hasSeparator else { break }
+                        rows.append(line.cells)
                         index += 1
                     }
-                    blocks.append(.table(header: header, alignment: columns, rows: rows))
+                    blocks.append(.table(header: header, alignment: columns, rows: rows,
+                                         widths: MarkdownTable.widths(for: markers)))
                     continue
                 }
             }
@@ -106,7 +110,7 @@ enum PreviewBlock: Equatable, Sendable {
         return .item(indent: min(indent, 12), marker: marker, text: body)
     }
 
-    private static func column(_ value: String) -> Column? {
+    static func column(_ value: String) -> Column? {
         let dashes = value.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
         guard !dashes.isEmpty, dashes.allSatisfy({ $0 == "-" }) else { return nil }
         if value.last == ":" { return value.first == ":" ? .center : .right }
@@ -115,34 +119,7 @@ enum PreviewBlock: Equatable, Sendable {
 
     /// Preserve escaped separators, inline code and the label separator in wiki references.
     private static func cells(_ line: String) -> [String] {
-        let text = line.trimmingCharacters(in: .whitespaces)
-        var result: [String] = []
-        var value = ""
-        var inCode = false
-        var inWiki = false
-        var escaped = false
-        var previous: Character?
-        for character in text {
-            defer { previous = character }
-            if escaped {
-                if character != "|" { value.append("\\") }
-                value.append(character)
-                escaped = false
-            } else if character == "\\" {
-                escaped = true
-            } else if character == "|" && !inCode && !inWiki {
-                if previous != nil { result.append(value.trimmingCharacters(in: .whitespaces)) }
-                value = ""
-            } else {
-                if character == "`" { inCode.toggle() }
-                if !inCode && character == "[" && previous == "[" { inWiki = true }
-                if !inCode && character == "]" && previous == "]" { inWiki = false }
-                value.append(character)
-            }
-        }
-        if escaped { value.append("\\") }
-        if !value.isEmpty || !text.hasSuffix("|") { result.append(value.trimmingCharacters(in: .whitespaces)) }
-        return result
+        MarkdownTable.Line(line, decoding: true).cells
     }
 
     private static let embeds = try? NSRegularExpression(
