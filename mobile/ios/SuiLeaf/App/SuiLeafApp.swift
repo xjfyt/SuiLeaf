@@ -84,7 +84,13 @@ struct WritingDesk: View {
                     .presentationDragIndicator(.visible)
                     .leafAppearance(model.appearance)
             }
-            .sheet(isPresented: Binding(get: { !model.showLibrary && model.recoveryCode != nil },
+            .sheet(isPresented: $model.showSearch) {
+                QuickSearch()
+                    .task { await model.refresh() }
+                    .presentationDragIndicator(.visible)
+                    .leafAppearance(model.appearance)
+            }
+            .sheet(isPresented: Binding(get: { !model.showLibrary && !model.showSearch && model.recoveryCode != nil },
                                         set: { if !$0 { model.recoveryCode = nil } })) {
                 RecoveryCard(code: model.recoveryCode ?? "")
                     .interactiveDismissDisabled()

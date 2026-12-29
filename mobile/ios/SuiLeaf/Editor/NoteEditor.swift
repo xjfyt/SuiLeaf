@@ -118,9 +118,9 @@ struct NoteEditor: View {
             if !model.unlocked || model.presented?.id != pageID { clearSession() }
         }
         .onChange(of: model.sessionEpoch) { clearSession() }
-        .task(id: model.showLibrary) {
+        .task(id: browsing) {
             // Only an explicit new-page action starts naming. Launch and unlocking stay quiet.
-            guard !startedNaming, !model.showLibrary, let page = model.presented,
+            guard !startedNaming, !browsing, let page = model.presented,
                   page.note.string("id").isEmpty, draft.id.isEmpty, draft.date.isEmpty else { return }
             await Task.yield()
             guard !Task.isCancelled, model.presented?.id == page.id, model.unlocked,
@@ -128,7 +128,7 @@ struct NoteEditor: View {
             startedNaming = true
             naming = true
         }
-        .onChange(of: model.showLibrary) { wasOpen, isOpen in
+        .onChange(of: browsing) { wasOpen, isOpen in
             guard wasOpen, !isOpen else { return }
             defer { libraryGeneration = nil }
             guard let opened = libraryGeneration, model.generation != opened,
@@ -204,7 +204,8 @@ struct NoteEditor: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(LeafPressStyle(row: true))
-                .accessibilityHint("查看笔记信息")
+                .accessibilityHint("轻点查看笔记信息，长按操作文档")
+                .contextMenu { documentMenu }
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 HStack(spacing: 5) {
                     if draft.fields.favorite {
@@ -250,6 +251,7 @@ struct NoteEditor: View {
                 if !draft.fields.title.isEmpty {
                     Text(verbatim: draft.fields.title)
                         .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                        .contextMenu { documentMenu }
                 }
             } else {
                 TextField(draft.date.isEmpty ? "未命名文档" : "日记标题", text: $draft.fields.title)
@@ -263,6 +265,15 @@ struct NoteEditor: View {
                     }
             }
         }
+    }
+
+    private var browsing: Bool { model.showLibrary || model.showSearch }
+
+    private var canManageDocument: Bool {
+        model.unlocked && !model.locking && !model.switching && !model.sealedFailure
+            && model.presented?.id == pageID && (try? draft.hostForSession()) != nil
+            && !draft.needsPassword && !draft.busy && !browsing && !tools.composing
+            && panel == nil && !picking
     }
 
     private var parentNote: LibraryNote? {
@@ -307,7 +318,8 @@ struct NoteEditor: View {
 
     @ViewBuilder private var composedPage: some View {
         ZStack {
-            MarkdownInput(source: $draft.fields.body, tools: tools, readOnly: false)
+            MarkdownInput(source: $draft.fields.body, tools: tools, readOnly: draft.preview,
+                          canFormat: { canManageDocument && !draft.preview })
                 .id(draft.displayID)
                 .opacity(draft.preview ? 0 : 1)
                 .allowsHitTesting(!draft.preview)
@@ -354,15 +366,7 @@ struct NoteEditor: View {
 
     @ToolbarContentBuilder private var controls: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            Button {
-                perform {
-                    try await draft.flush()
-                    _ = try draft.hostForSession()
-                    libraryGeneration = model.generation
-                    model.currentNoteID = draft.id
-                    model.showLibrary = true
-                }
-            } label: {
+            Button { browse() } label: {
                 Label("文档库", systemImage: "sidebar.left")
             }
             .disabled(tools.composing || draft.busy)
@@ -384,8 +388,23 @@ struct NoteEditor: View {
         }
     }
 
+    private func browse(searching: Bool = false) {
+        guard !tools.composing, !browsing else { return }
+        perform {
+            try await draft.flush()
+            _ = try draft.hostForSession()
+            guard model.presented?.id == pageID, !model.locking, !model.sealedFailure, !model.switching else { return }
+            libraryGeneration = model.generation
+            model.currentNoteID = draft.id
+            if searching { model.showSearch = true }
+            else { model.showLibrary = true }
+        }
+    }
+
     private var moreMenu: some View {
         Menu {
+            Button("搜索笔记", systemImage: "magnifyingglass") { browse(searching: true) }
+                .keyboardShortcut("p")
             Button {
                 tools.input?.resignFirstResponder()
                 draft.preview.toggle()
@@ -407,17 +426,10 @@ struct NoteEditor: View {
             Section {
                 Button(action: openToday) { Label("今日日记", systemImage: "calendar.badge.plus") }
                 Button { openCatalog(.calendar) } label: { Label("日历", systemImage: "calendar") }
-                Button { openTable("ledger") } label: { Label("收支账本", systemImage: "wallet.pass") }
-                entryAction
             }
             Section {
                 Button { panel = .details } label: { Label("笔记信息", systemImage: "info.circle") }
-                Button { panel = .icon } label: {
-                    Label(draft.fields.icon.isEmpty ? "添加图标" : "更换图标", systemImage: "face.smiling")
-                }
-                Button { draft.fields.favorite.toggle() } label: {
-                    Label(draft.fields.favorite ? "取消收藏" : "收藏", systemImage: "star")
-                }
+                documentAppearance
                 Button { panel = .privacy } label: {
                     Label(draft.password == nil ? "单篇加锁" : "管理独立密码", systemImage: "lock")
                 }
@@ -436,6 +448,37 @@ struct NoteEditor: View {
         } label: {
             Image(systemName: "ellipsis")
         }.accessibilityLabel("更多操作")
+    }
+
+    @ViewBuilder private var documentAppearance: some View {
+        Button { if canManageDocument { panel = .icon } } label: {
+            Label(draft.fields.icon.isEmpty ? "添加图标" : "更换图标", systemImage: "face.smiling")
+        }
+        Button { if canManageDocument { draft.fields.favorite.toggle() } } label: {
+            Label(draft.fields.favorite ? "取消收藏" : "收藏",
+                  systemImage: draft.fields.favorite ? "star.slash" : "star")
+        }
+    }
+
+    // 将文档操作挂在路径及预览标题上，编辑中的标题依然使用原生文本选区菜单。
+    @ViewBuilder private var documentMenu: some View {
+        Group {
+            Button("重命名", systemImage: "pencil") {
+                guard canManageDocument else { return }
+                draft.preview = false
+                Task { @MainActor in
+                    await Task.yield()
+                    guard canManageDocument, !draft.preview else { return }
+                    naming = true
+                }
+            }
+            documentAppearance
+            if draft.password == nil, !draft.record.flag("conflict"), !draft.id.isEmpty || draft.dirty {
+                Button("新建子文档", systemImage: "doc.badge.plus", action: newChild)
+            }
+            Button("笔记信息", systemImage: "info.circle") { if canManageDocument { panel = .details } }
+        }
+        .disabled(!canManageDocument)
     }
 
     private var entryAction: some View {
@@ -492,6 +535,7 @@ struct NoteEditor: View {
     }
 
     private func newChild() {
+        guard canManageDocument else { return }
         perform {
             try await draft.flush()
             await model.refresh()
@@ -568,9 +612,13 @@ struct NoteEditor: View {
             draft.fields.body += text
             return
         }
-        guard view.markedTextRange == nil,
-              let change = MarkdownEdit.plan(.insert(text), in: view.text, range: view.selectedRange)
-        else { return }
+        guard view.markedTextRange == nil else { return }
+        guard let selection = view.singleSelection,
+              let change = MarkdownEdit.plan(.insert(text), in: view.text, range: selection)
+        else {
+            draft.alert = "请仅选择一处文字或一个插入位置。"
+            return
+        }
         let updated = (view.text as NSString).replacingCharacters(in: change.range, with: text)
         tools.apply(.insert(text), focus: !draft.busy && panel == nil)
         // 导入文件或关闭选择器时 UIKit 可能延后代理通知。先让同一轮保存读到插入后的正文。

@@ -61,11 +61,13 @@ struct NoteIconPicker: View {
     @State private var search = ""
     private let catalog = NoteIconCatalog.bundled
     private let current: String
+    private let title: String
     private let select: (String) -> Void
 
-    init(current: String, select: @escaping (String) -> Void) {
+    init(current: String, title: String = "笔记图标", select: @escaping (String) -> Void) {
         let icon = LibraryNote(["icon": current]).icon ?? current
         self.current = icon
+        self.title = title
         self.select = select
         _category = State(initialValue: NoteIconCatalog.bundled.initialCategory(for: icon))
     }
@@ -79,7 +81,7 @@ struct NoteIconPicker: View {
                 grid
             }
             .background(Color.surface)
-            .navigationTitle("笔记图标")
+            .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

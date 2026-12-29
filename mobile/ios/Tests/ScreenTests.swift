@@ -31,10 +31,11 @@ private struct ScreenFixture: SuiTransport {
         switch request.string("op") {
         case "status":
             return ["unlocked":true, "exists":true, "vaultId":"fixture", "canRestore":localOnly,
-                    "autoOpen":localOnly, "hasPassword":!localOnly] as Object
+                    "autoOpen":localOnly, "hasPassword":!localOnly, "configured":!localOnly,
+                    "autoSync":!localOnly, "syncRevision":"fixture-rev"] as Object
         case "notebooks":
             if localOnly { return [Object]() }
-            return [["id":"bound", "path":"旅行", "rev":"c"], ["id":"diary", "path":"日记", "rev":"v"]]
+            return [["id":"bound", "path":"旅行", "rev":"c", "icon":"🧳"], ["id":"diary", "path":"日记", "rev":"v", "icon":"🌅"]]
         case "overview":
             if localOnly { return [Object]() }
             let parts = note.string("date").split(separator: "-")
@@ -47,6 +48,9 @@ private struct ScreenFixture: SuiTransport {
                 "kind":"note", "id":"second", "rev":"b", "title":"本月阅读清单",
                 "body":"散文和传记各一本。", "path":"阅读", "tags":["清单"]
             ]]
+        case "quickFind":
+            let records = try await send(["op":"overview"], permit: permit) as? [Object] ?? []
+            return records.map { $0.filter { $0.key != "body" } }
         case "query":
             await queries.complete()
             return [
@@ -100,6 +104,8 @@ final class ScreenTests: XCTestCase {
             ("EditorDark", AnyView(NoteEditor(note: fixture.note))),
             ("Notebook", AnyView(NotebookView())),
             ("NotebookDark", AnyView(NotebookView())),
+            ("Search", AnyView(QuickSearch())),
+            ("SearchDark", AnyView(QuickSearch())),
             ("Icons", AnyView(NoteIconPicker(current: "👟") { _ in })),
             ("IconsDark", AnyView(NoteIconPicker(current: "👟") { _ in })),
             ("TableLink", AnyView(NoteEditor(note: linked))),
@@ -122,7 +128,7 @@ final class ScreenTests: XCTestCase {
                 host.view.layoutIfNeeded()
             }
             // Wait for the synthetic ledger read, then let SwiftUI commit its response.
-            if name == "Ledger" || name == "Calendar" {
+            if name == "Ledger" {
                 for _ in 0..<80 {
                     if await fixture.queries.count > counter { break }
                     try await Task.sleep(for: .milliseconds(50))
@@ -131,6 +137,10 @@ final class ScreenTests: XCTestCase {
                 XCTAssertGreaterThan(completed, counter, name)
             }
             try await Task.sleep(for: .milliseconds(420))
+            if name == "Calendar" || name == "Notebook" || name == "Search" {
+                let after = await fixture.queries.count
+                XCTAssertEqual(after, counter, "普通文档、搜索和日历不应读取流水")
+            }
             host.view.layoutIfNeeded()
             let bounds = host.view.bounds
             XCTAssertGreaterThan(bounds.width, 0)

@@ -238,7 +238,7 @@ struct NoteReferencePanel: View {
         NavigationStack {
             List {
                 if table {
-                    Text("表格可在笔记里打开，也能从文档库单独访问。").font(.footnote).foregroundStyle(.secondary)
+                    Text("点按表格，在笔记里插入引用。").font(.footnote).foregroundStyle(.secondary)
                 }
                 let available = shown
                 ForEach(available.indices, id: \.self) { index in

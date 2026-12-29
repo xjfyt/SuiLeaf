@@ -68,6 +68,38 @@ struct MarkdownEdit {
     }
 }
 
+/// 文本选区菜单与工具条共用一套 Markdown 变换。
+private struct MarkdownFormat {
+    let title: String
+    let symbol: String
+    let action: MarkdownEdit.Action
+
+    init(_ title: String, _ symbol: String, _ action: MarkdownEdit.Action) {
+        self.title = title
+        self.symbol = symbol
+        self.action = action
+    }
+
+    static let bold = Self("粗体", "bold", .wrap("**", "**", "粗体"))
+    static let italic = Self("斜体", "italic", .wrap("*", "*", "斜体"))
+    static let strike = Self("删除线", "strikethrough", .wrap("~~", "~~", "删除线"))
+    static let code = Self("代码", "chevron.left.forwardslash.chevron.right", .wrap("`", "`", "代码"))
+    static let link = Self("链接", "link", .wrap("[", "](https://)", "链接"))
+    static let heading = Self("二级标题", "textformat.size.larger", .block("## "))
+    static let todo = Self("待办", "checklist", .block("- [ ] "))
+    static let list = Self("列表", "list.bullet", .block("- "))
+    static let quote = Self("引用", "text.quote", .block("> "))
+}
+
+@MainActor
+extension UITextView {
+    // UIKit 的 selectedRange 会把多个选区间未选中的正文也包含在内。
+    var singleSelection: NSRange? {
+        if #available(iOS 26.0, *), selectedRanges.count > 1 { return nil }
+        return selectedRange
+    }
+}
+
 @MainActor
 final class MarkdownTools: ObservableObject {
     weak var input: UITextView?
@@ -76,15 +108,15 @@ final class MarkdownTools: ObservableObject {
     @Published var offeringCommands = false
 
     func trackSlash(in view: UITextView) {
-        let current = view.markedTextRange == nil && MarkdownEdit.slash(
-            in: view.text, caret: view.selectedRange
-        ) != nil
+        let current = view.markedTextRange == nil && view.singleSelection.flatMap {
+            MarkdownEdit.slash(in: view.text, caret: $0)
+        } != nil
         if current != offeringCommands { offeringCommands = current }
     }
 
     func replaceSlash(with text: String) {
-        guard let input, input.markedTextRange == nil,
-              let slash = MarkdownEdit.slash(in: input.text, caret: input.selectedRange)
+        guard let input, input.isEditable, input.markedTextRange == nil, let selection = input.singleSelection,
+              let slash = MarkdownEdit.slash(in: input.text, caret: selection)
         else { return }
         input.selectedRange = slash
         apply(.insert(text))
@@ -92,7 +124,8 @@ final class MarkdownTools: ObservableObject {
 
     func apply(_ action: MarkdownEdit.Action, focus: Bool = true) {
         guard let input, input.isEditable, input.markedTextRange == nil,
-              let change = MarkdownEdit.plan(action, in: input.text, range: input.selectedRange)
+              let selection = input.singleSelection,
+              let change = MarkdownEdit.plan(action, in: input.text, range: selection)
         else { return }
         if focus { input.becomeFirstResponder() }
         input.selectedRange = change.range
@@ -106,12 +139,14 @@ struct MarkdownInput: UIViewRepresentable {
     @Binding var source: String
     var tools: MarkdownTools
     var readOnly: Bool
+    var canFormat: @MainActor () -> Bool = { true }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView()
         view.backgroundColor = .clear
+        view.isEditable = !readOnly
         view.tintColor = UIColor(Color.pine)
         view.textContainerInset = UIEdgeInsets(top: 12, left: 19, bottom: 64, right: 19)
         view.keyboardDismissMode = .interactive
@@ -144,11 +179,13 @@ struct MarkdownInput: UIViewRepresentable {
         if view.isEditable == readOnly { view.isEditable = !readOnly }
         // 只在从历史版本恢复、切换文档等外部写入时替换文本，保留原生撤销栈。
         guard view.text != source else { return }
+        context.coordinator.invalidateMenu()
         view.text = source
         view.undoManager?.removeAllActions()
     }
 
     static func dismantleUIView(_ view: UITextView, coordinator: Coordinator) {
+        coordinator.invalidateMenu()
         view.delegate = nil
         view.undoManager?.removeAllActions()
         view.text = ""
@@ -157,17 +194,58 @@ struct MarkdownInput: UIViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, UITextViewDelegate {
         var owner: MarkdownInput
+        private var menuVersion = 0
         init(_ owner: MarkdownInput) { self.owner = owner }
+
+        func invalidateMenu() { menuVersion &+= 1 }
+
+        private func canApply(in view: UITextView, range: NSRange) -> Bool {
+            !owner.readOnly && owner.canFormat() && !owner.tools.composing
+                && owner.tools.input === view && view.delegate === self
+                && view.isEditable && view.markedTextRange == nil
+                && view.singleSelection == range && view.text.utf16.elementsEqual(owner.source.utf16)
+        }
+
+        func textView(_ view: UITextView, editMenuForTextIn range: NSRange,
+                      suggestedActions: [UIMenuElement]) -> UIMenu? {
+            invalidateMenu()
+            guard canApply(in: view, range: range) else { return nil }
+            // 保留原生剪切、复制、粘贴、翻译等操作。菜单不捕获正文或明文副本。
+            let version = menuVersion
+            func group(_ items: [MarkdownFormat]) -> UIMenu {
+                UIMenu(options: .displayInline, children: items.map { item in
+                    UIAction(title: item.title, image: UIImage(systemName: item.symbol)) { [weak self, weak view] _ in
+                        guard let self, let view, self.menuVersion == version,
+                              self.canApply(in: view, range: range) else { return }
+                        self.invalidateMenu()
+                        self.owner.tools.apply(item.action)
+                    }
+                })
+            }
+            var sections = [UIMenuElement]()
+            if range.length > 0 { sections.append(group([.bold, .italic, .strike, .code, .link])) }
+            sections.append(group([.heading, .todo, .list, .quote]))
+            let format = UIMenu(title: "格式", image: UIImage(systemName: "textformat"), children: sections)
+            var menu = suggestedActions
+            menu.insert(format, at: min(1, menu.count))
+            return UIMenu(children: menu)
+        }
+
         func textViewDidBeginEditing(_ view: UITextView) {
             owner.tools.hasFocus = true
         }
         func textViewDidEndEditing(_ view: UITextView) {
+            invalidateMenu()
             commit(view)
             owner.tools.hasFocus = false
             owner.tools.offeringCommands = false
         }
-        func textViewDidChange(_ view: UITextView) { commit(view) }
+        func textViewDidChange(_ view: UITextView) {
+            invalidateMenu()
+            commit(view)
+        }
         func textViewDidChangeSelection(_ view: UITextView) {
+            invalidateMenu()
             if view.isFirstResponder { owner.tools.trackSlash(in: view) }
             // 某些输入法在选词结束时只改变选区。
             if owner.tools.composing && view.markedTextRange == nil {
@@ -269,22 +347,26 @@ struct MarkdownBar<InsertActions: View>: View {
         }
     }
 
+    private func format(_ item: MarkdownFormat) -> Tool {
+        Tool(item.title, item.symbol) { tools.apply(item.action) }
+    }
+
     private var actions: [Tool] {
         [
-            Tool("待办", "checklist") { tools.apply(.block("- [ ] ")) },
+            format(.todo),
             Tool("普通表格", "tablecells") {
                 tools.apply(.insert("\n| 项目 | 说明 |\n| --- | --- |\n|  |  |\n"))
             },
             Tool("附件", "paperclip", attach),
             Tool("文档引用", "doc.on.doc", addLink),
-            Tool("粗体", "bold") { tools.apply(.wrap("**", "**", "粗体")) },
-            Tool("斜体", "italic") { tools.apply(.wrap("*", "*", "斜体")) },
-            Tool("删除线", "strikethrough") { tools.apply(.wrap("~~", "~~", "删除线")) },
-            Tool("列表", "list.bullet") { tools.apply(.block("- ")) },
-            Tool("引用", "text.quote") { tools.apply(.block("> ")) },
-            Tool("链接", "link") { tools.apply(.wrap("[", "](https://)", "链接")) },
+            format(.bold),
+            format(.italic),
+            format(.strike),
+            format(.list),
+            format(.quote),
+            format(.link),
             Tool("数据表", "square.grid.2x2", addTable),
-            Tool("代码", "chevron.left.forwardslash.chevron.right") { tools.apply(.wrap("`", "`", "代码")) },
+            format(.code),
             Tool("分隔线", "minus") { tools.apply(.insert("\n\n---\n\n")) },
             Tool("撤销", "arrow.uturn.backward") { tools.input?.undoManager?.undo() },
             Tool("重做", "arrow.uturn.forward") { tools.input?.undoManager?.redo() }

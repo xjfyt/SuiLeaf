@@ -8,6 +8,7 @@ struct S3Profile: Equatable {
     var region = "us-east-1"
     var pathStyle = true
     var automatic = false
+    var revision = ""
     var accessKey = ""
     var secretKey = ""
 
@@ -20,6 +21,7 @@ struct S3Profile: Equatable {
         region = details.string("region")
         pathStyle = details["pathStyle"] as? Bool ?? true
         automatic = details.flag("autoSync")
+        revision = details.string("syncRevision")
     }
 
     func matches(_ other: S3Profile?) -> Bool {
@@ -276,6 +278,11 @@ struct S3ConnectionView: View {
             "op": action == .probe ? "probe" : (bootstrap ? "bootstrap" : "configure"),
             "config": profile.payload
         ]
+        if !bootstrap && action != .probe {
+            request["vaultId"] = model.status.string("vaultId")
+            request["syncRevision"] = NSNull()
+            if let original { request["syncRevision"] = original.revision }
+        }
         if bootstrap {
             request["password"] = password
             password = ""

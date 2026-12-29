@@ -76,17 +76,7 @@ struct SyncSettings: View {
 
     private var storage: some View {
         Section {
-            Toggle(isOn: Binding(
-                get: { status.flag("autoSync") },
-                set: { enabled in
-                    guard var existing = profile else { return }
-                    existing.automatic = enabled
-                    submit(["op": "configure", "config": existing.payload])
-                }
-            )) {
-                Label("自动同步", systemImage: "arrow.triangle.2.circlepath")
-            }
-            .disabled(syncing || working || profile == nil)
+            AutomaticSyncToggle().disabled(working)
             if let profile {
                 LabeledContent("存储桶", value: profile.bucket).privacySensitive()
                 LabeledContent("目录前缀", value: profile.prefix).privacySensitive()
@@ -96,7 +86,7 @@ struct SyncSettings: View {
             }
             .disabled(syncing || working || profile == nil)
             Button("断开本机连接", role: .destructive) { confirmDisconnect = true }
-                .disabled(syncing || working)
+                .disabled(syncing || working || profile == nil)
         } header: {
             Text("S3 存储").textCase(nil)
         } footer: {
@@ -160,7 +150,7 @@ struct SyncSettings: View {
         } message: {
             Text("仅移除此设备保存的同步配置和凭据。本机记录保留，云端文件保持原样。")
         }
-        .task(id: editing) {
+        .task(id: editing ? nil : status.string("syncRevision")) {
             if !editing { await readConnection() }
         }
         .refreshable { await readConnection() }
@@ -211,8 +201,14 @@ struct SyncSettings: View {
         }
     }
 
-    private func submit(_ request: Object) {
+    private func submit(_ action: Object) {
         guard !working, model.unlocked, model.hasPassword, !syncing else { return }
+        var request = action
+        if action.string("op") == "clearSync" {
+            guard let profile else { return }
+            request["vaultId"] = status.string("vaultId")
+            request["syncRevision"] = profile.revision
+        }
         working = true
         let epoch = model.sessionEpoch
         Task {
@@ -312,5 +308,70 @@ struct BootstrapView: View {
         .scrollContentBackground(.hidden)
         .background(Color.paper)
         .tint(Color.pine)
+    }
+}
+
+struct SyncPreference: Equatable {
+    let vault: String
+    let revision: String
+
+    init?(_ status: Object) {
+        vault = status.string("vaultId")
+        revision = status.string("syncRevision")
+        guard status.flag("unlocked"), status.flag("configured"), status.flag("hasPassword"),
+              !status.flag("syncing"), !vault.isEmpty, !revision.isEmpty else { return nil }
+    }
+
+    func command(_ enabled: Bool) -> Object {
+        ["op":"setAutoSync", "autoSync":enabled, "vaultId":vault, "syncRevision":revision]
+    }
+}
+
+struct AutomaticSyncToggle: View {
+    @EnvironmentObject private var model: SuiModel
+    @State private var saving = false
+    @State private var issue: String?
+
+    var body: some View {
+        let target = SyncPreference(model.status)
+        Toggle(isOn: Binding(get: { model.status.flag("autoSync") }, set: { enabled in
+            if let target { toggle(enabled, on: target) }
+        })) {
+            Label("自动同步", systemImage: "arrow.triangle.2.circlepath")
+        }
+        .disabled(saving || target == nil || model.locking || model.changingAccess)
+        .accessibilityHint("仅控制本机前台的自动同步")
+        if let issue {
+            Text(issue).font(.footnote).foregroundStyle(.red)
+        }
+    }
+
+    private func toggle(_ enabled: Bool, on target: SyncPreference) {
+        guard !saving, enabled != model.status.flag("autoSync") else { return }
+        let epoch = model.sessionEpoch
+        saving = true
+        issue = nil
+        Task { @MainActor in
+            defer { saving = false }
+            guard model.unlocked, !model.locking, !model.sealedFailure,
+                  model.sessionEpoch == epoch, SyncPreference(model.status) == target else { return }
+            do {
+                let next = try await model.object(target.command(enabled))
+                guard model.sessionEpoch == epoch, model.unlocked, !model.locking else { return }
+                guard next.string("vaultId") == target.vault, next.flag("autoSync") == enabled,
+                      !next.string("syncRevision").isEmpty else {
+                    throw HostError("设备同步配置已变更，请刷新后核对。")
+                }
+                if model.status.string("syncRevision") == target.revision {
+                    model.applySyncStatus(next)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard model.sessionEpoch == epoch, model.unlocked, !model.locking else { return }
+                issue = error.localizedDescription
+                await model.refresh()
+            }
+        }
     }
 }

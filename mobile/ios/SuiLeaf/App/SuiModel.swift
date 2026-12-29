@@ -31,6 +31,7 @@ final class SuiModel: ObservableObject {
     var currentNoteID = ""
     @Published private(set) var switching = false
     @Published var showLibrary = false
+    @Published var showSearch = false
     @Published var message: String?
     @Published var recoveryCode: String?
     var flush: (() async throws -> Void)?
@@ -247,7 +248,7 @@ final class SuiModel: ObservableObject {
             throw error
         }
         try ticket.check()
-        if ["save","delete","restore","protect","csvImport","import","resolve","createNotebook","renameNotebook"].contains(op) {
+        if ["save","delete","restore","protect","csvImport","import","resolve","createNotebook","renameNotebook","setNotebookIcon"].contains(op) {
             mutationSignal &+= 1
         }
         return result
@@ -383,6 +384,7 @@ final class SuiModel: ObservableObject {
         } catch {
             guard epoch == sessionEpoch else { return }
             showLibrary = false
+            showSearch = false
             report(error)
         }
     }
@@ -397,6 +399,7 @@ final class SuiModel: ObservableObject {
                   !parent.flag("locked"), !parent.flag("deleted"), !parent.flag("conflict"),
                   parent.string("rev") == parentRevision else {
                 showLibrary = false
+                showSearch = false
                 report(HostError("上级文档已发生变化，请刷新后再试。"))
                 return
             }
@@ -412,6 +415,7 @@ final class SuiModel: ObservableObject {
         }
         flush = nil
         showLibrary = false
+        showSearch = false
         currentNoteID = id
         presented = OpenPage(note: selected, parentRevision: parentRevision)
     }
@@ -425,6 +429,7 @@ final class SuiModel: ObservableObject {
         presented = nil
         currentNoteID = ""
         showLibrary = false
+        showSearch = false
         flush = nil
         notes.removeAll()
         notebooks.removeAll()

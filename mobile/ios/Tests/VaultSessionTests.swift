@@ -194,11 +194,20 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertFalse(model.autoOpen)
         _ = try await model.object(["op":"unlock", "password":password])
         await model.didUnlock()
-        let book = try await model.object(["op":"createNotebook", "path":"小记"])
+        _ = try await model.object(["op":"createNotebook", "path":"小记"])
+        await model.refresh()
+        let folders = NotebookIndex([], scope: .recent, notebooks: model.notebooks).folders
+        let folder = try XCTUnwrap(folders.first)
+        let target = NotebookIconTarget(path: ["小记"], folder: folder, epoch: model.sessionEpoch,
+                                        vaultID: model.status.string("vaultId"))
+        let revision = model.mutationSignal
+        let book = try await model.object(target.request("🎐", notes: [], notebooks: model.notebooks))
+        XCTAssertGreaterThan(model.mutationSignal, revision)
         _ = try await model.object(["op":"renameNotebook", "path":"小记", "newPath":"随笔",
                                     "rev":book.string("rev")])
         await model.refresh()
         XCTAssertEqual(model.notebooks.first?.string("path"), "随笔")
+        XCTAssertEqual(model.notebooks.first?.string("icon"), "🎐")
         XCTAssertTrue(model.notes.isEmpty)
         let entryPassword = UUID().uuidString
         let saved = try await model.object([
@@ -254,6 +263,14 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertEqual(saved.string("parentId"), diary.id)
         XCTAssertEqual(saved.string("icon"), "🥖")
         XCTAssertEqual(saved.string("body"), "麦面包")
+        for (key, expected) in [("面包", [child.id]), ("纸飞机", [])] {
+            let request = QuickRequest(query:key, scope:.all, vault:model.status.string("vaultId"),
+                                       epoch:model.sessionEpoch, generation:model.generation)
+            let response = try await model.call(request.command)
+            let hits = try XCTUnwrap(response as? [Object])
+            XCTAssertEqual(request.results(hits, current:model.notes).map(\.id), expected)
+            XCTAssertTrue(hits.allSatisfy { $0["body"] == nil })
+        }
         do {
             try await model.setDocumentIcon("☀️", on: old)
             XCTFail("旧修订不能覆盖新图标")

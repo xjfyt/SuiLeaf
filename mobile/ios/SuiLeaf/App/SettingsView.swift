@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var model: SuiModel
+    @Environment(\.dismiss) private var dismiss
     @State private var access: CredentialDestination?
     @State private var preparingRestore = false
     @State private var restoreError: String?
@@ -36,6 +37,9 @@ struct SettingsView: View {
                     SyncSettings()
                 } label: {
                     Label("同步、备份与迁移", systemImage: "arrow.triangle.2.circlepath")
+                }
+                if model.hasPassword && model.status.flag("configured") {
+                    AutomaticSyncToggle()
                 }
                 if model.canRestore {
                     Button {
@@ -76,6 +80,13 @@ struct SettingsView: View {
             CredentialForm(action: route.action, vaultID: route.vaultID, epoch: route.epoch)
         }
         .navigationTitle("设置")
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button { dismiss() } label: { Label("关闭设置", systemImage: "xmark") }
+                    .keyboardShortcut(.cancelAction)
+            }
+        }
+        .interactiveDismissDisabled(preparingRestore || model.changingAccess)
         .navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden).background(Color.paper)
         .animation(still ? nil : .snappy(duration: 0.24), value: model.autoOpen)
