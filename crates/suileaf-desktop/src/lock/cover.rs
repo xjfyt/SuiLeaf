@@ -80,7 +80,7 @@ fn lens(f: &mut Frame<'_>, panel: Rect) {
     f.blend_snapshot_transformed(&picture, center, (0., 0.), zoom, RADIUS / zoom, 1., panel);
 }
 
-// 品牌叶片与密码标志使用同一组蓝色高光。
+// 笔尖图标与密码标志使用同一组蓝色高光。
 fn enamel(ui: &mut Ui<'_, '_>, rect: Rect, radius: f32) {
     ui.f.shadow(rect, radius, 10., 4., theme::accent().alpha(0.17), None);
     ui.f.fill_gradient(

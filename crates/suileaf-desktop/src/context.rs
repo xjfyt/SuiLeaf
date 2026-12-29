@@ -64,8 +64,9 @@ impl Ctx {
             .name("suileaf-service".into())
             .spawn(move || {
                 let mut service = Service::new(path);
+                let mut auth = crate::credentials::Device::default();
                 while let Ok(call) = requests.recv() {
-                    let result = service.call(call.request);
+                    let result = auth.dispatch(&mut service, call.request);
                     let _ = call.tx.send(result);
                 }
             })
@@ -137,6 +138,8 @@ impl Ctx {
             request["op"].as_str(),
             Some(
                 "create"
+                    | "openLocal"
+                    | "deviceUnlock"
                     | "unlock"
                     | "bootstrap"
                     | "restoreBackup"

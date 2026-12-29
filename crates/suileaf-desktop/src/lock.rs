@@ -67,6 +67,8 @@ impl Step {
 pub struct Lock {
     step: Step,
     pending: Option<String>,
+    opening_local: bool,
+    password_fallback: bool,
     code: Option<Zeroizing<String>>,
     reveal_until: Option<Instant>,
     background: cover::Background,
@@ -94,6 +96,35 @@ impl Lock {
             step,
             ..Self::default()
         };
+    }
+
+    fn local(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.pending.is_some() || ctx.status["unlocked"] == true {
+            return Ok(());
+        }
+        if ctx.status["exists"] == true && ctx.status["autoOpen"] != true {
+            bail!("请使用主密码或系统验证");
+        }
+        let token = format!("local-{}", uuid::Uuid::new_v4());
+        ctx.start(&token, json!({"op":"openLocal"}))?;
+        ctx.clear_fields();
+        self.pending = Some(token);
+        self.opening_local = true;
+        Ok(())
+    }
+
+    fn device(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.pending.is_some() || !can_use_device(&ctx.status) {
+            return Ok(());
+        }
+        let token = format!("system-{}", uuid::Uuid::new_v4());
+        ctx.start(
+            &token,
+            json!({"op":"deviceUnlock","vaultId":ctx.status["vaultId"]}),
+        )?;
+        ctx.clear_fields();
+        self.pending = Some(token);
+        Ok(())
     }
 
     fn submit(&mut self, ctx: &mut Ctx) -> Result<()> {
@@ -124,6 +155,24 @@ impl Lock {
             return Ok(());
         }
         self.pending = None;
+        if std::mem::take(&mut self.opening_local) {
+            if ctx.status["exists"] == true {
+                self.switch(ctx, Step::Unlock);
+            }
+            if result.is_err() && ctx.status["hasPassword"] == true {
+                self.password_fallback = true;
+            }
+            let (response, _) = result?;
+            if response["unlocked"] == true
+                && ctx.status["unlocked"] == true
+                && response["vaultId"] == ctx.status["vaultId"]
+            {
+                ctx.go(Route::Today);
+            } else if ctx.status["exists"] == false {
+                bail!("未能打开本机笔记库，请检查存储位置");
+            }
+            return Ok(());
+        }
         ctx.focus(self.step.first_field());
         let (response, code) = result?;
         if self.step == Step::Create {
@@ -144,6 +193,12 @@ impl Lock {
 
     fn action(&mut self, ctx: &mut Ctx, action: &str) -> Result<()> {
         match (self.step, action) {
+            (_, "vault-open-local") => self.local(ctx)?,
+            (Step::Unlock, "vault-password-instead") if ctx.status["hasPassword"] == true => {
+                self.password_fallback = true;
+                ctx.focus(PASSWORD);
+            }
+            (Step::Unlock, "vault-device") => self.device(ctx)?,
             (_, "vault-submit") => self.submit(ctx)?,
             (Step::Create, "vault-check-password") => {
                 ctx.focus(PASSWORD);
@@ -181,6 +236,9 @@ impl Panel for Lock {
             Step::Unlock
         };
         self.switch(ctx, step);
+        if ctx.status["autoOpen"] == true {
+            ctx.focus("");
+        }
         Ok(())
     }
 
@@ -219,6 +277,10 @@ impl Panel for Lock {
     }
 
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
+        if self.opening_local {
+            // 不在自动打开期间闪现口令框或恢复码。
+            return;
+        }
         let (art, form) = layout(area, self.step);
         self.background.paint(ui, area, art, form);
         if self.step == Step::Create && !ui.ctx.focused(PASSWORD) {
@@ -228,7 +290,25 @@ impl Panel for Lock {
         if let Some(end) = deadline {
             ui.surface.schedule(end);
         }
-        if let Some(code) = &self.code {
+        if self.step == Step::Unlock && ui.ctx.status["autoOpen"] == true && !self.password_fallback
+        {
+            heading(ui, form, "已遮挡笔记", "本机已设置为直接打开。", "notes");
+            submit_button(
+                ui,
+                Rect::new(form.x, form.y + 162., form.w, 44.),
+                "vault-open-local",
+                "继续写作",
+            );
+            if ui.ctx.status["hasPassword"] == true {
+                auxiliary(
+                    ui,
+                    Rect::new(form.x, form.y + 220., form.w, 32.),
+                    "vault-password-instead",
+                    "使用主密码",
+                    "key",
+                );
+            }
+        } else if let Some(code) = &self.code {
             recovery(ui, form, code, deadline.is_some());
         } else {
             credentials(ui, form, self.step, deadline.is_some());
@@ -308,6 +388,22 @@ fn auxiliary(ui: &mut Ui<'_, '_>, r: Rect, id: &str, label: &str, icon: &str) {
     );
 }
 
+fn can_use_device(status: &Value) -> bool {
+    status["deviceEnabled"] == true
+        && status["deviceSupported"] == true
+        && status["autoOpen"] == false
+        && status["hasPassword"] == true
+        && status["unlocked"] == false
+}
+
+fn device_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "使用触控 ID"
+    } else {
+        "Windows Hello"
+    }
+}
+
 fn credentials(ui: &mut Ui<'_, '_>, form: Rect, step: Step, visible: bool) {
     let (title, hint, submit) = match step {
         Step::Create => (
@@ -362,7 +458,22 @@ fn credentials(ui: &mut Ui<'_, '_>, form: Rect, step: Step, visible: bool) {
         }
         Step::ReceiveCode => return,
     };
-    submit_button(ui, r(y + 8., 44.), "vault-submit", submit);
+    if step == Step::Unlock && can_use_device(&ui.ctx.status) {
+        let gap = 10.;
+        let w = (form.w - gap) * 0.5;
+        ui.button(
+            Rect::new(form.x, form.y + y + 8., w, 44.),
+            "vault-submit",
+            "密码解锁",
+        );
+        ui.primary(
+            Rect::new(form.x + w + gap, form.y + y + 8., w, 44.),
+            "vault-device",
+            device_label(),
+        );
+    } else {
+        submit_button(ui, r(y + 8., 44.), "vault-submit", submit);
+    }
     let (id, text, icon) = match step {
         Step::Create => ("vault-bootstrap", "从备份或 S3 恢复", "cloud"),
         Step::Unlock => ("vault-reset", "忘记主密码？使用恢复码", "key"),
