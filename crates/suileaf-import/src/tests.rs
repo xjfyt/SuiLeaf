@@ -101,9 +101,19 @@ fn workspace_tree_duplicate_dates_assets_and_stable_identities() -> Result<()> {
         .unwrap();
     assert_ne!(first["id"], second["id"]);
     assert_eq!(first["date"], "2000-02-29");
-    assert_eq!(first["path"], "笔记本/2000/2月");
+    assert_eq!(first["path"], "笔记本");
+    assert_eq!(first["sourcePath"], "笔记本/2000/2月");
+    let notes = records(&result, "note");
+    let year = notes.iter().find(|n| n["siyuanId"] == "year").unwrap();
+    let month = notes.iter().find(|n| n["siyuanId"] == "month").unwrap();
+    assert_eq!(month["parentId"], year["id"]);
+    assert_eq!(month["path"], first["path"]);
+    assert_eq!(year["path"], first["path"]);
+    assert!(year["parentId"].is_null());
+    assert_eq!(first["notebook"]["icon"], "🌴");
     assert_eq!(first["parentId"], object_id("note", "month"));
-    assert_eq!(first["icon"], "1f331");
+    assert_eq!(first["icon"], "🌱");
+    assert_eq!(first["sourceIcon"], "1f331");
     assert_eq!(
         first["body"].as_str().unwrap().matches("asset://").count(),
         2
@@ -153,6 +163,8 @@ fn markdown_preserves_code_and_only_reads_known_media() -> Result<()> {
     let plain = notes.iter().find(|n| n["title"] == "标题").unwrap();
     assert_eq!(plain["body"], "甲\r\n乙\r\n");
     let note = notes.iter().find(|n| n["title"] == "2000-02-29").unwrap();
+    assert_eq!(note["path"], "年份");
+    assert!(note["sourcePath"].is_null());
     let body = note["body"].as_str().unwrap();
     assert!(body.contains("![照片](asset://"));
     assert!(body.contains("`![照片](../assets/demo%20file.png)`"));
@@ -256,5 +268,63 @@ fn changes_affect_fingerprint_and_sink_errors_stop_processing() -> Result<()> {
     assert!(result.is_err());
     assert_eq!(count, 1);
     assert!(scan(d.path(), "unknown").is_err());
+    Ok(())
+}
+
+#[test]
+fn missing_parent_preserves_source_labels_without_inventing_a_link() -> Result<()> {
+    let work = tempdir()?;
+    let dir = work.path();
+    write(dir, "b/.siyuan/conf.json", json!({"name":"甲/乙"}));
+    write(dir, "b/year.sy", doc("y", "2000年", json!([])));
+    let mut child = doc("d", "29日", json!([]));
+    child["Properties"]["icon"] = "https://example.invalid/photo.png".into();
+    write(dir, "b/year/2月/day.sy", child);
+    let mut detail = doc("detail", "图/文", json!([]));
+    detail["Properties"]["icon"] = "1f469-200d-1f33e".into();
+    write(dir, "b/year/2月/day/detail.sy", detail);
+    let result = scan(dir, "siyuan")?;
+    let notes = records(&result, "note");
+    let child = notes.iter().find(|n| n["siyuanId"] == "d").unwrap();
+    assert_eq!(child["path"], "甲／乙");
+    assert_eq!(child["sourcePath"], "甲／乙/2000年/2月");
+    assert!(child["parentId"].is_null());
+    assert_eq!(child["date"], "2000-02-29");
+    assert_eq!(child["sourceIcon"], "https://example.invalid/photo.png");
+    assert!(child["icon"].is_null());
+    let detail = notes.iter().find(|n| n["siyuanId"] == "detail").unwrap();
+    assert_eq!(detail["parentId"], child["id"]);
+    assert_eq!(detail["path"], child["path"]);
+    assert_eq!(detail["icon"], "👩‍🌾");
+    assert!(codes(&result).contains("missingParent"));
+    assert!(codes(&result).contains("unsupportedNode"));
+    assert!(!result["report"].to_string().contains("example.invalid"));
+    Ok(())
+}
+
+#[test]
+fn parent_changed_after_catalog_does_not_become_a_dangling_link() -> Result<()> {
+    let work = tempdir()?;
+    let dir = work.path();
+    write(dir, "b/.siyuan/conf.json", json!({"name":"手记"}));
+    write(dir, "b/a.sy", doc("a", "A", json!([])));
+    write(dir, "b/b.sy", doc("b", "B", json!([])));
+    write(dir, "b/b/c.sy", doc("c", "C", json!([])));
+    let mut notes = vec![];
+    let report = scan_with(dir, "siyuan", |item| {
+        if item["data"]["siyuanId"] == "a" {
+            write(dir, "b/b.sy", doc("b", "B2", json!([])));
+        }
+        notes.push(item["data"].clone());
+        Ok(())
+    })?;
+    assert_eq!(notes.len(), 2);
+    assert_eq!(notes[1]["sourcePath"], "手记/b");
+    assert_eq!(notes[1]["path"], "手记");
+    assert!(notes[1]["parentId"].is_null());
+    let issues = report["issues"].as_array().unwrap();
+    for code in ["changedFile", "missingParent"] {
+        assert!(issues.iter().any(|v| v["code"] == code));
+    }
     Ok(())
 }

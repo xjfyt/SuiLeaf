@@ -143,13 +143,7 @@ fn metadata(data: &mut Value, attrs: &Value, source_id: &str) {
     if let Some(updated) = attrs["updated"].as_str().and_then(timestamp) {
         data["updatedAt"] = updated.into();
     }
-    if let Some(icon) = attrs["icon"]
-        .as_str()
-        .map(str::trim)
-        .filter(|v| !v.is_empty())
-    {
-        data["icon"] = icon.into();
-    }
+    super::icons::apply(data, &attrs["icon"]);
     if attrs["bookmark"]
         .as_str()
         .is_some_and(|v| !v.trim().is_empty())

@@ -88,7 +88,8 @@ fn metadata_preserves_tag_order_without_turning_timestamps_into_days() {
     assert!(!apply(&mut data, &attrs, "20241212111112-example", &[]));
     assert_eq!(data["tags"], json!(["日常", "旅行/交通", "Rust"]));
     assert_eq!(data["favorite"], true);
-    assert_eq!(data["icon"], "1f4da");
+    assert_eq!(data["icon"], "📚");
+    assert_eq!(data["sourceIcon"], " 1f4da ");
     assert!(
         data["createdAt"]
             .as_str()

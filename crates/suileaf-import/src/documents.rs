@@ -98,7 +98,11 @@ fn hierarchy(
             .collect();
     }
     while !dir.is_empty() && dir != page.book {
-        if let Some(ancestor) = idx.docs.get(&format!("{dir}.sy")) {
+        // 同一路径下的 .sy 排在 /子文档.sy 前面。二次读取中被跳过的
+        // 父文档不能作为当前条目的挂载目标，仍需保留来源层级供核对。
+        if let Some(ancestor) = idx.docs.get(&format!("{dir}.sy"))
+            && out.emitted.contains(&ancestor.id)
+        {
             if labels.is_empty() {
                 data["parentId"] = ancestor.id.clone().into();
             }
@@ -139,14 +143,22 @@ pub(super) fn notes(
         }
         let mut data = json!({"id":page.id,"title":page.title});
         let parents = hierarchy(idx, path, page, &mut data, out);
-        data["path"] = parents.join("/").into();
         let ambiguous = if idx.markdown {
+            data["path"] = parents.join("/").into();
             let text =
                 String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("source encoding changed"))?;
             data["body"] = files.markdown(path, text, out)?.into();
             dates::apply(&mut data, &Value::Null, "", &parents)
         } else {
             let doc = json_bytes(&bytes).map_err(|_| anyhow::anyhow!("source document changed"))?;
+            // 所有层级共用笔记本路径，父子关系仅使用稳定标识。保留
+            // 原始标题链用于日期推断与迁移核对，不生成同名虚拟目录。
+            data["sourcePath"] = parents.join("/").into();
+            data["path"] = parents
+                .first()
+                .context("missing notebook path")?
+                .clone()
+                .into();
             let raw_id = doc["ID"]
                 .as_str()
                 .or_else(|| doc["Properties"]["id"].as_str())
@@ -185,6 +197,9 @@ pub(super) fn notes(
             }
             data["body"] = rendered.body.into();
             let mismatch = dates::apply(&mut data, &doc["Properties"], raw_id, &parents);
+            if data["sourceIcon"].is_string() && !data["icon"].is_string() {
+                out.report.issue(path, "unsupportedNode", 1);
+            }
             data["siyuanId"] = raw_id.into();
             if !rendered.warnings.is_empty() {
                 data["siyuanSource"] = doc;

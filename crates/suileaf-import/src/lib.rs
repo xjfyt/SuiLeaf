@@ -7,12 +7,14 @@ mod av;
 mod catalog;
 mod dates;
 mod documents;
+mod icons;
 mod render;
 mod source;
 #[cfg(test)]
 mod tests;
 
 use anyhow::{Result, ensure};
+pub use icons::siyuan_emoji;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

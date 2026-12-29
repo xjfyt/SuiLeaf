@@ -130,13 +130,14 @@ pub(super) fn collect(source: &Source, format: &str, report: &mut Report) -> Res
             walker.report.issue(&dir, "missingNotebookInfo", 1);
             Value::Null
         };
-        cat.books.insert(
-            dir.clone(),
-            serde_json::json!({
-                "name":meta["name"].as_str().filter(|s|!s.is_empty()).unwrap_or(&item.name),
-                "icon":meta["icon"],"sort":meta["sort"],"id":object_id("notebook",&item.name)
-            }),
-        );
+        let mut book = serde_json::json!({
+            "name":meta["name"].as_str().filter(|s|!s.is_empty()).unwrap_or(&item.name),
+            "sort":meta["sort"],"id":object_id("notebook",&item.name)
+        });
+        if !super::icons::apply(&mut book, &meta["icon"]) {
+            walker.report.issue(&dir, "unsupportedNode", 1);
+        }
+        cat.books.insert(dir.clone(), book);
         walker.walk(&mut cat, &dir, &dir, "", false)?;
     }
     if cat.docs.is_empty() && cat.av.is_empty() && walker.report.counts.skipped == 0 {
