@@ -1,14 +1,13 @@
 package app.suileaf
 
 import android.app.AlertDialog
+import android.graphics.Rect
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import org.json.JSONArray
 import org.json.JSONObject
 
 private enum class Shelf(val label: String) {
@@ -19,29 +18,70 @@ private fun JSONObject.tags(): List<String> = optJSONArray("tags")?.let { list -
     List(list.length()) { list.optString(it) }.filter(String::isNotBlank)
 }.orEmpty()
 
-/** Ordinary browsing only reads compact sidebar metadata. Full text stays off the UI thread. */
-private fun MainActivity.directorySnapshot(query: String, shelf: Shelf): JSONObject {
-    if (shelf == Shelf.TRASH) {
-        val deleted = invokeCore(json("op" to "list", "kind" to "note", "deletedOnly" to true))
-        return json("notes" to deleted.optJSONArray("items"))
-    }
-    if (query.isBlank()) return invokeCore(json("op" to "sidebar"))
-    val hits = invokeCore(json("op" to "search", "query" to query)).optJSONArray("items").objects()
-    val notes = JSONArray()
-    for (hit in hits) {
-        val row = json()
-        for (key in listOf("id", "kind", "rev", "title", "path", "date", "tags", "favorite", "locked", "conflict", "deleted")) {
-            if (!hit.isNull(key)) row.put(key, hit.opt(key))
-        }
-        val firstLine = hit.str("body").lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+/** No full bodies, private titles, or mutable bridge objects cross to the UI. */
+private class DirectoryEntry(row: JSONObject) {
+    val id = row.str("id")
+    private val kind = row.str("kind")
+    private val rev = row.str("rev")
+    private val locked = row.optBoolean("locked")
+    private val deleted = row.optBoolean("deleted")
+    private val conflict = row.optBoolean("conflict")
+    private val readable = !locked && !deleted && !conflict
+    private val path = if (readable) row.str("path") else ""
+    private val title = if (readable) row.str("title") else ""
+    private val date = if (readable) row.str("date") else ""
+    private val favorite = readable && row.optBoolean("favorite")
+    private val icon = if (readable) noteIcon(row) else ""
+    private val firstLine = if (!readable) "" else row.str("firstLine").ifBlank {
+        row.str("body").lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
             ?.trimStart('#')?.trim()?.take(72)
-        if (firstLine != null && !firstLine.startsWith("![[table:") && !firstLine.contains("asset://")) {
-            row.put("firstLine", firstLine)
-        }
-        notes.put(row)
+            ?.takeUnless { it.startsWith("![[table:") || it.contains("asset://") }.orEmpty()
     }
-    val tables = invokeCore(json("op" to "tables")).optJSONArray("items")
-    return json("notes" to notes, "tables" to tables)
+    val node = if (readable && kind == "note") DirectoryRecord(path, id, row.str("parentId"))
+        else DirectoryRecord(path)
+
+    fun metadata() = json("id" to id, "kind" to kind, "rev" to rev, "locked" to locked,
+        "deleted" to deleted, "conflict" to conflict, "path" to path, "title" to title, "date" to date,
+        "favorite" to favorite, "icon" to icon, "firstLine" to firstLine)
+}
+
+private class DirectorySnapshot(
+    val items: List<DirectoryEntry>, val books: Map<String, String>, val tags: List<String>,
+    val outline: DirectoryTree?
+)
+
+private fun MainActivity.directorySnapshot(query: String, shelf: Shelf, tag: String): DirectorySnapshot {
+    val sidebar = if (shelf != Shelf.TRASH && query.isEmpty()) invokeCore(json("op" to "sidebar")) else null
+    val notes = when {
+        sidebar != null -> sidebar.optJSONArray("notes")
+        shelf == Shelf.TRASH -> invokeCore(json("op" to "list", "kind" to "note", "deletedOnly" to true))
+            .optJSONArray("items")
+        else -> invokeCore(json("op" to "search", "query" to query)).optJSONArray("items")
+    }.objects()
+    val tables = when {
+        sidebar != null -> sidebar.optJSONArray("tables")
+        shelf == Shelf.TRASH -> null
+        else -> invokeCore(json("op" to "tables")).optJSONArray("items")
+    }.objects()
+    val visible = (notes + tables).filter {
+        !it.optBoolean("locked") && !it.optBoolean("deleted") && !it.optBoolean("conflict")
+    }
+    val books = sidebar?.optJSONArray("notebooks").objects().associate { it.str("path") to it.str("rev") }
+    val tags = visible.flatMap { it.tags() }.distinct().sorted()
+    val records = when (shelf) {
+        Shelf.LOCKED -> notes.filter { it.optBoolean("locked") && !it.optBoolean("deleted") }
+        Shelf.TRASH -> notes.filter { it.optBoolean("deleted") }
+        else -> visible.filter { item ->
+            (shelf != Shelf.FAVOURITES || item.optBoolean("favorite")) &&
+                (tag.isEmpty() || tag in item.tags()) &&
+                (item.str("kind") != "table" || tableMatches(query, item.str("id"),
+                    item.str("title"), item.str("path"), item.tags()))
+        }
+    }.map(::DirectoryEntry)
+    val outline = if (shelf == Shelf.ALL && tag.isEmpty() && query.isEmpty()) {
+        DirectoryTree(books.keys.toList(), records.map { it.node })
+    } else null
+    return DirectorySnapshot(records, books, tags, outline)
 }
 
 internal fun MainActivity.renderNotes() {
@@ -49,15 +89,22 @@ internal fun MainActivity.renderNotes() {
     var tag = ""
     var path = ""
     var version = 0
-    var limit = 40
+    var offset = 0
+    val selectedNote = directoryFocusId()
+    var revealNote = selectedNote
+    var revealBook: String? = null
+    var outline: DirectoryTree? = null
     var books: Map<String, String> = emptyMap()
-    var records: List<JSONObject> = emptyList()
+    var records: List<DirectoryEntry> = emptyList()
     var allTags: List<String> = emptyList()
     var keyword = ""
     val expanded = mutableSetOf<String>()
+    val documents = mutableSetOf<String>()
+    val creation = column()
+    val naming = DirectoryNames(this, creation)
     val more = iconButton("more", "目录选项和设置") {}
     val pane = writingComponent("笔记目录") {
-        add(iconButton("plus", "新建笔记", true) { newNote(path) })
+        add(iconButton("plus", "新建笔记", true) { if (naming.ready()) newNote(path) })
         gap(7)
         add(more)
     }
@@ -72,19 +119,39 @@ internal fun MainActivity.renderNotes() {
     })
     pane.gap(10)
     val controls = row()
-    val creation = column()
     val items = column()
     pane.add(controls)
     pane.add(creation)
     pane.gap(6)
     pane.add(items)
 
-    lateinit var reloadAfterRename: (String, String) -> Unit
+    lateinit var reload: () -> Unit
+    lateinit var editBook: (View?, String, String, String) -> Unit
     fun drawItems() {
         items.removeAllViews()
-        val tree = shelf == Shelf.ALL && tag.isEmpty() && keyword.isEmpty()
-        val lines = if (tree) directoryLines(books.keys.toList(), records.map { it.str("path") }, expanded)
-            else records.indices.map { DirectoryLine.Item(it, 0) }
+        val index = outline
+        val tree = index != null
+        val lines = index?.lines(expanded, documents) ?: records.indices.map { DirectoryLine.Item(it, 0) }
+        val focus = if (tree && (revealNote != null || revealBook != null)) {
+            lines.indexOfFirst { line ->
+                when (line) {
+                    is DirectoryLine.Folder -> line.path == revealBook
+                    is DirectoryLine.Item -> records[line.index].id == revealNote
+                }
+            }
+        } else -1
+        if (tree) {
+            revealNote = null
+            revealBook = null
+        }
+        // Keep the active note visible without inflating thousands of views before it.
+        if (focus >= 0) offset = (focus - 20).coerceAtLeast(0)
+        if (offset >= lines.size) offset = (lines.size - 40).coerceAtLeast(0)
+        if (offset > 0) items.add(button("显示前面的文档") {
+            if (!naming.ready()) return@button
+            offset = (offset - 40).coerceAtLeast(0)
+            drawItems()
+        })
         if (lines.isEmpty()) {
             val empty = when {
                 keyword.isNotEmpty() || tag.isNotEmpty() -> "没有匹配的笔记"
@@ -103,8 +170,9 @@ internal fun MainActivity.renderNotes() {
         if (shelf == Shelf.TRASH && lines.isNotEmpty()) {
             items.add(text("点选记录可恢复到删除前的版本。", 14, Faded))
         }
-        for (line in lines.take(limit)) {
-            val indent = dp(14 * minOf(line.depth, 5))
+        for (position in offset until minOf(offset + 40, lines.size)) {
+            val line = lines[position]
+            val indent = dp(12 * minOf(line.depth, 5))
             when (line) {
                 is DirectoryLine.Folder -> {
                     val current = line.path
@@ -129,18 +197,19 @@ internal fun MainActivity.renderNotes() {
                             setCompoundDrawablesRelative(lineIcon("folder", 20), null, null, null)
                             compoundDrawablePadding = dp(9)
                         }, 1f)
-                        add(iconButton("plus", "在 $current 新建笔记") { newNote(current) }.apply {
+                        add(iconButton("plus", "在 $current 新建笔记") { if (naming.ready()) newNote(current) }.apply {
                             background = listFeedback(24)
                         })
                         contentDescription = current + if (open) "，已展开" else "，已收起"
                         foreground = listFeedback(16)
                         books[current]?.let { revision ->
                             setOnLongClickListener {
-                                renameBook(current, revision, reloadAfterRename)
+                                editBook(this, current.substringBeforeLast('/', ""), current, revision)
                                 true
                             }
                         }
                         setOnClickListener {
+                            if (!naming.ready()) return@setOnClickListener
                             if (open) {
                                 expanded.removeAll { withinPath(it, current) }
                                 if (withinPath(path, current)) path = current.substringBeforeLast('/', "")
@@ -154,18 +223,59 @@ internal fun MainActivity.renderNotes() {
                     items.add(folder)
                 }
                 is DirectoryLine.Item -> {
-                    val item = records[line.index]
+                    val item = records[line.index].metadata()
                     if (item.optBoolean("locked") || item.optBoolean("deleted") || item.optBoolean("conflict")) {
                         items.gap(6)
                         items.add(noteCard(item))
-                    } else items.add(directoryEntry(item, indent, tree))
+                    } else {
+                        val id = item.str("id")
+                        val row = directoryEntry(item, naming, indent, tree, id == selectedNote,
+                            index?.hasChildren(line.index) == true, id in documents, {
+                                if (!documents.add(id)) documents.remove(id)
+                                drawItems()
+                            }, {
+                                val start = version
+                                editDirectoryIcon(item) {
+                                    if (version == start && naming.ready()) {
+                                        revealNote = id
+                                        reload()
+                                    }
+                                }
+                            })
+                        if (item.str("kind") == "note") row.setOnLongClickListener {
+                            val start = version
+                            naming.edit(row, "笔记标题", item.str("title")) { next, fail, finish ->
+                                updateDirectoryNote(item, "title", next, fail) {
+                                    finish()
+                                    if (version == start) {
+                                        revealNote = id
+                                        reload()
+                                    }
+                                }
+                            }
+                            true
+                        }
+                        items.add(row)
+                    }
+                }
+            }
+            if (position == focus) {
+                val target = items.getChildAt(items.childCount - 1)
+                target.post {
+                    if (target.isAttachedToWindow) {
+                        target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height))
+                    }
                 }
             }
         }
-        if (lines.size > limit) items.add(button("继续显示") { limit += 40; drawItems() })
+        if (lines.size > offset + 40) items.add(button("继续显示") {
+            if (!naming.ready()) return@button
+            offset += 40
+            drawItems()
+        })
     }
 
-    fun reload() {
+    reload = {
         val requestVersion = ++version
         val selected = shelf
         keyword = query.text.toString().trim()
@@ -175,7 +285,8 @@ internal fun MainActivity.renderNotes() {
         query.hint = if (readable) "搜索笔记、标签和表格" else "此处内容不参与搜索"
         search.isEnabled = readable
         if (selected != Shelf.ALL || term.isNotEmpty() || tag.isNotEmpty()) path = ""
-        limit = 40
+        offset = 0
+        outline = null
         controls.removeAllViews()
         items.removeAllViews()
         val filtered = selected != Shelf.ALL || term.isNotEmpty() || tag.isNotEmpty()
@@ -185,6 +296,7 @@ internal fun MainActivity.renderNotes() {
                 ellipsize = TextUtils.TruncateAt.END
             }, 1f)
             controls.add(button("清除筛选") {
+                if (!naming.ready()) return@button
                 query.text.clear()
                 tag = ""
                 shelf = Shelf.ALL
@@ -193,7 +305,8 @@ internal fun MainActivity.renderNotes() {
         }
         val waiting = text("读取目录…", 14, Faded)
         items.add(waiting)
-        worker({ directorySnapshot(term, selected) }, {
+        val selectedTag = tag
+        worker({ directorySnapshot(term, selected, selectedTag) }, {
             if (version == requestVersion) {
                 waiting.text = it
                 waiting.setTextColor(Danger)
@@ -201,25 +314,11 @@ internal fun MainActivity.renderNotes() {
             }
         }) { data ->
             if (version != requestVersion) return@worker
-            val notes = data.optJSONArray("notes").objects()
-            val tables = data.optJSONArray("tables").objects()
-            val visible = (notes + tables).filter {
-                !it.optBoolean("locked") && !it.optBoolean("deleted") && !it.optBoolean("conflict")
-            }
-            if (term.isEmpty() && selected != Shelf.TRASH) {
-                books = data.optJSONArray("notebooks").objects().associate { it.str("path") to it.str("rev") }
-                allTags = visible.flatMap { it.tags() }.distinct().sorted()
-            }
-            records = when (selected) {
-                Shelf.LOCKED -> notes.filter { it.optBoolean("locked") && !it.optBoolean("deleted") }
-                Shelf.TRASH -> notes.filter { it.optBoolean("deleted") }
-                else -> visible.filter { item ->
-                    (selected != Shelf.FAVOURITES || item.optBoolean("favorite")) &&
-                        (tag.isEmpty() || tag in item.tags()) &&
-                        (item.str("kind") != "table" || tableMatches(term, item.str("id"),
-                            item.str("title"), item.str("path"), item.tags()))
-                }
-            }
+            books = data.books
+            if (term.isEmpty() && selected != Shelf.TRASH) allTags = data.tags
+            records = data.items
+            outline = data.outline
+            revealNote?.let { id -> data.outline?.reveal(id, expanded, documents)?.let { path = it } }
             drawItems()
         }
     }
@@ -231,64 +330,43 @@ internal fun MainActivity.renderNotes() {
         reload()
     }
 
-    reloadAfterRename = { before, after ->
-        expanded.removeAll { withinPath(it, before) }
-        path = after
-        expanded.add(after)
-        filter(Shelf.ALL)
-    }
-
-    fun createBook(parent: String) {
-        if (creation.childCount != 0) return
-        val name = field(if (parent.isEmpty()) "笔记本名称" else "子目录名称")
-        val cancel = iconButton("close", "取消新建") { creation.removeAllViews() }
-        val save = iconButton("check", "保存笔记本", true) {}
-        val form = row().apply {
-            add(name, 1f)
-            gap(6)
-            add(cancel)
-            gap(6)
-            add(save)
+    editBook = { previous, parent, original, revision ->
+        val rename = original.isNotEmpty()
+        val start = version
+        val message = when {
+            rename -> "同时更新可访问文档的路径。加锁、已删除和冲突项保留原路径。"
+            parent.isNotBlank() -> "在「$parent」中新建"
+            else -> ""
         }
-        if (parent.isNotEmpty()) creation.add(text("在「$parent」中新建", 14, Faded))
-        creation.add(form)
-        fun busy(state: Boolean) {
-            name.isEnabled = !state
-            cancel.isEnabled = !state
-            save.isEnabled = !state
-        }
-        save.setOnClickListener {
-            val value = notebookPath(parent, name.text.toString())
-            if (value == null) {
-                name.error = "请填写一个名称，不含斜杠或控制符。"
-                return@setOnClickListener
+        naming.edit(previous, if (parent.isEmpty()) "笔记本名称" else "子目录名称",
+            original.substringAfterLast('/'), message) { name, fail, finish ->
+            val next = notebookPath(parent, name)
+            if (next == null) {
+                fail("请填写一个名称，不含斜杠或控制符。")
+                return@edit
             }
-            val start = version
-            busy(true)
-            request(json("op" to "createNotebook", "path" to value), {
-                busy(false)
-                name.error = it
-            }) { created ->
+            val command = if (rename) json("op" to "renameNotebook", "path" to original,
+                "newPath" to next, "rev" to revision) else json("op" to "createNotebook", "path" to next)
+            request(command, fail) { result ->
                 savedLocally()
-                creation.removeAllViews()
-                val actual = created.str("path")
-                if (actual == value && version == start) {
-                    expanded.add(actual)
+                finish()
+                val actual = result.str("path")
+                if (actual == next && start == version) {
+                    if (rename) expanded.removeAll { withinPath(it, original) }
+                    val skipped = result.optInt("skippedLocked") + result.optInt("skippedDeleted") +
+                        result.optInt("skippedConflicts")
+                    if (skipped > 0) toast("已更新 ${result.optInt("updated")} 项，全库跳过 $skipped 项。")
+                    expandPath(actual, expanded)
                     path = actual
+                    revealNote = null
+                    revealBook = actual
                     filter(Shelf.ALL)
                 } else toast("笔记本已保存，请重新打开目录查看。")
             }
         }
-        name.setOnEditorActionListener { _, action, _ ->
-            if (action == EditorInfo.IME_ACTION_DONE && save.isEnabled) save.performClick() else false
-        }
-        name.requestFocus()
-        name.post {
-            if (name.isAttachedToWindow && name.hasFocus()) {
-                getSystemService(InputMethodManager::class.java)?.showSoftInput(name, InputMethodManager.SHOW_IMPLICIT)
-            }
-        }
     }
+
+    fun createBook(parent: String) = editBook(null, parent, "", "")
 
     val newBook = button("新建笔记本") { createBook("") }.apply {
         background = listFeedback(20)
@@ -297,11 +375,12 @@ internal fun MainActivity.renderNotes() {
     }
     pane.addView(newBook, pane.indexOfChild(creation), LinearLayout.LayoutParams(-2, -2))
     more.setOnClickListener {
+        if (!naming.ready()) return@setOnClickListener
         val menu = mutableListOf<Pair<String, () -> Unit>>()
         if (path.isNotEmpty()) menu.add("新建子目录" to { createBook(path) })
         books[path]?.let { revision ->
             val previous = path
-            menu.add("重命名笔记本" to { renameBook(previous, revision, reloadAfterRename) })
+            menu.add("重命名笔记本" to { editBook(null, previous.substringBeforeLast('/', ""), previous, revision) })
         }
         menu.add("新建加密笔记" to { newPrivateNote(path) })
         menu.add("收藏" to { filter(Shelf.FAVOURITES) })
@@ -319,43 +398,81 @@ internal fun MainActivity.renderNotes() {
             .setItems(menu.map { it.first }.toTypedArray()) { _, index -> menu[index].second() }
             .setNegativeButton("取消", null))
     }
-    search.setOnClickListener { reload() }
+    search.setOnClickListener { if (naming.ready()) reload() }
     query.setOnEditorActionListener { _, action, _ ->
-        if (action == EditorInfo.IME_ACTION_SEARCH) { reload(); true } else false
+        if (action == EditorInfo.IME_ACTION_SEARCH) search.performClick() else false
     }
     reload()
 }
 
-private fun MainActivity.directoryEntry(item: JSONObject, indent: Int, tree: Boolean): LinearLayout {
+private fun MainActivity.directoryEntry(
+    item: JSONObject, naming: DirectoryNames, indent: Int, tree: Boolean, selected: Boolean, hasChildren: Boolean,
+    expanded: Boolean, toggle: () -> Unit, changeIcon: () -> Unit
+): LinearLayout {
     val table = item.str("kind") == "table"
     val id = item.str("id")
+    val date = item.str("date")
     val icon = when {
         table -> "table"
-        item.str("date").isNotBlank() -> "calendar"
+        date.isNotBlank() -> "calendar"
         else -> "note"
     }
-    val title = item.str("title").takeUnless { it == item.str("date") }.orEmpty()
-        .ifBlank { item.str("firstLine") }.ifBlank { item.str("date") }
+    val emoji = safeNoteIcon(item.str("icon"))
+    val title = directoryTitle(item.str("title"), date, item.str("firstLine"))
         .ifBlank { if (id == "ledger") "收支流水" else if (table) "未命名表格" else "无标题笔记" }
     return row().apply {
-        setPadding(indent + dp(if (tree) 33 else 10), dp(6), dp(8), dp(6))
+        setPadding(indent, 0, 0, 0)
         minimumHeight = dp(48)
+        if (selected) background = surface(Mist, 16)
         foreground = listFeedback(16)
+        if (hasChildren) {
+            val label = if (expanded) "收起 $title" else "展开 $title"
+            addView(iconButton("right", label) { if (naming.ready()) toggle() }.apply {
+                background = listFeedback(18)
+                rotation = if (expanded) 90f else 0f
+            }, dp(36), dp(36))
+        } else if (tree) gap(36)
+        val iconView = if (emoji.isEmpty()) iconButton(icon, "更换图标") { if (naming.ready()) changeIcon() }
+        else text(emoji, 20).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setOnClickListener { if (naming.ready()) changeIcon() }
+        }
+        if (table) {
+            iconView.isClickable = false
+            iconView.isFocusable = false
+            iconView.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            iconView.background = null
+        } else {
+            iconView.background = listFeedback(20)
+            iconView.contentDescription = "更换「$title」的图标"
+        }
+        addView(iconView, dp(40), dp(44))
         add(column().apply {
-            add(text(title, 16, Ink).apply {
-                setCompoundDrawablesRelative(lineIcon(icon, 19), null, null, null)
-                compoundDrawablePadding = dp(9)
+            add(text(title, 16, if (selected) Pine else Ink, selected).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
             })
-            if (!tree && item.str("path").isNotBlank()) add(text(item.str("path"), 13, Faded).apply {
-                setPadding(dp(28), 0, 0, 0)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-            })
+            if (!tree) {
+                val subtitle = listOf(item.str("path"), item.str("firstLine").takeUnless { it == title }.orEmpty())
+                    .filter(String::isNotBlank).joinToString(" · ")
+                if (subtitle.isNotEmpty()) add(text(subtitle, 13, Faded).apply {
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                })
+            }
         }, 1f)
-        if (item.optBoolean("favorite")) add(text("收藏", 12, Faded))
-        setOnClickListener { if (table) goTables(id) else openNote(id, false) }
+        if (item.optBoolean("favorite")) add(text("", 12).apply {
+            setCompoundDrawablesRelative(lineIcon("star", 15), null, null, null)
+            contentDescription = "收藏"
+        })
+        if (!table) add(iconButton("plus", "在「$title」下新建子文档") { if (naming.ready()) newChild(item) }.apply {
+            background = listFeedback(24)
+        })
+        setOnClickListener {
+            if (!naming.ready()) return@setOnClickListener
+            if (table) goTables(id) else openNote(id, false)
+        }
     }
 }
 
@@ -379,41 +496,7 @@ private fun MainActivity.newPrivateNote(path: String) {
             first.text.clear()
             second.text.clear()
             dialog.dismiss()
-            goEditor(json("path" to path), pass)
-        }
-    }
-}
-
-private fun MainActivity.renameBook(path: String, revision: String, done: (String, String) -> Unit) {
-    val form = column(18)
-    val name = field("笔记本名称", path.substringAfterLast('/'))
-    form.add(name)
-    form.gap()
-    form.add(text("同步修改可访问的子目录、笔记和表格的路径。加锁、已删除和冲突记录保留原路径。", 14, Faded))
-    val dialog = showDialog(AlertDialog.Builder(this).setTitle("重命名笔记本")
-        .setView(ScrollView(this).apply { addView(form) })
-        .setNegativeButton("取消", null).setPositiveButton("重命名", null))
-    val save = dialog.getButton(-1)
-    fun busy(value: Boolean) {
-        dialog.setCancelable(!value)
-        name.isEnabled = !value
-        dialog.getButton(-2).isEnabled = !value
-        save.isEnabled = !value
-    }
-    save.setOnClickListener {
-        val next = notebookPath(path.substringBeforeLast('/', ""), name.text.toString())
-        if (next == null || next == path) {
-            name.error = "请输入有效的新名称"
-            return@setOnClickListener
-        }
-        busy(true)
-        request(json("op" to "renameNotebook", "path" to path, "newPath" to next, "rev" to revision),
-            { busy(false); name.error = it }) { result ->
-            dialog.dismiss()
-            savedLocally()
-            val skipped = result.optInt("skippedLocked") + result.optInt("skippedDeleted") + result.optInt("skippedConflicts")
-            if (skipped > 0) toast("已更新 ${result.optInt("updated")} 项，全库跳过 $skipped 项。")
-            done(path, result.str("path", next))
+            goEditor(json("path" to path), pass, focusDraft = true)
         }
     }
 }

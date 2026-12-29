@@ -65,6 +65,8 @@ internal fun MainActivity.noteCard(note: JSONObject): LinearLayout {
     val item = card()
     item.foreground = listFeedback(22)
     item.add(row().apply {
+        val icon = if (readable) noteIcon(note) else ""
+        if (icon.isNotEmpty()) { add(text(icon, 20)); gap(8) }
         add(text(label, 17, Ink, true).apply {
             maxLines = 2
             ellipsize = TextUtils.TruncateAt.END
@@ -169,7 +171,7 @@ internal fun MainActivity.renderDay(day: LocalDate) {
     screen.gap(20)
     screen.add(history)
     val newEntry = {
-        goEditor(json("date" to iso, "path" to "日记/${day.year}/${day.monthValue}月"))
+        goEditor(json("date" to iso), placement = DraftPlacement.Diary, focusDraft = true)
     }
     writings.add(text("正在查找当天记录…", 15, Faded))
     request(json("op" to "today", "date" to iso), { message ->

@@ -8,6 +8,9 @@ import java.time.LocalDate
 import java.time.YearMonth
 
 class CalendarMathTest {
+    private fun directoryLines(books: List<String>, paths: List<String>, expanded: Set<String>) =
+        DirectoryTree(books, paths.map { DirectoryRecord(it) }).lines(expanded, emptySet())
+
     @Test fun leapYearAndMondayStart() {
         val grid = dayCells(YearMonth.of(2024, 2))
         assertEquals(35, grid.size)

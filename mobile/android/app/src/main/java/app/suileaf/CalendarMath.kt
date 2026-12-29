@@ -29,48 +29,12 @@ internal fun nextFolders(paths: List<String>, parent: String): List<String> {
         .filter(String::isNotEmpty).distinct().sorted().toList()
 }
 
-internal sealed interface DirectoryLine {
-    val depth: Int
-    data class Folder(val path: String, override val depth: Int) : DirectoryLine
-    data class Item(val index: Int, override val depth: Int) : DirectoryLine
-}
-
 /** A notebook name is a single virtual path segment, never a filesystem location. */
 internal fun notebookPath(parent: String, input: String): String? {
     val name = input.trim()
     if (name.isEmpty() || name == "." || name == ".." ||
         name.any { it == '/' || it == '\\' || it.isISOControl() }) return null
     return if (parent.isEmpty()) name else "$parent/$name"
-}
-
-/**
- * Combine explicit (including empty) notebooks with folders inferred from unlocked records.
- * Build only visible branches, keep record order within a folder and avoid recursive calls
- * for arbitrarily deep imported paths. The caller indexes its own current snapshot.
- */
-internal fun directoryLines(
-    notebooks: List<String>, paths: List<String>, expanded: Set<String>
-): List<DirectoryLine> {
-    fun displayPath(path: String) = path.split('/').filter(String::isNotBlank).joinToString("/")
-    val places = paths.map(::displayPath)
-    val folders = (notebooks.map(::displayPath) + places).distinct()
-    val groups = places.indices.groupBy { places[it] }
-    val stack = ArrayDeque<DirectoryLine>()
-    val result = mutableListOf<DirectoryLine>()
-    fun appendBranch(parent: String, depth: Int) {
-        for (i in groups[parent].orEmpty().asReversed()) stack.addLast(DirectoryLine.Item(i, depth))
-        for (child in nextFolders(folders, parent).asReversed()) {
-            val path = if (parent.isEmpty()) child else "$parent/$child"
-            stack.addLast(DirectoryLine.Folder(path, depth))
-        }
-    }
-    appendBranch("", 0)
-    while (stack.isNotEmpty()) {
-        val line = stack.removeLast()
-        result.add(line)
-        if (line is DirectoryLine.Folder && line.path in expanded) appendBranch(line.path, line.depth + 1)
-    }
-    return result
 }
 
 internal fun tableMatches(
