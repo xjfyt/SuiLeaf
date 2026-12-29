@@ -141,7 +141,9 @@ struct BackupView: View {
             VStack(spacing: 20) {
                 TransferIntro(
                     symbol: "lock.shield.fill", title: "保留一份完整副本",
-                    detail: "将笔记、表格、附件和历史版本存为加密文件，换机时可用主密码或离线恢复码还原。"
+                    detail: model.hasPassword
+                        ? "将笔记、表格、附件和历史版本存为加密文件，换机时可用主密码或离线恢复码还原。"
+                        : "请先在设置中添加库密码，再创建加密备份。"
                 )
                 Button { choose(.backup) } label: {
                     Label("创建加密备份", systemImage: "archivebox")
@@ -149,10 +151,11 @@ struct BackupView: View {
                 }
                 .controlSize(.large)
                 .leafGlassAction(prominent: true)
+                .disabled(!model.hasPassword)
             }
             .padding(.vertical, 8)
         } footer: {
-            Text("请将 .suileaf 文件与恢复码分开保管。")
+            if model.hasPassword { Text("请将 .suileaf 文件与恢复码分开保管。") }
         }
         .listRowBackground(Color.surface)
 
@@ -199,7 +202,7 @@ struct BackupView: View {
     }
 
     private func choose(_ transfer: BackupFiles.Transfer) {
-        guard model.unlocked, progress == nil else { return }
+        guard model.unlocked, progress == nil, transfer != .backup || model.hasPassword else { return }
         pickerEpoch = model.sessionEpoch
         mode = transfer
         picker = true
@@ -211,7 +214,7 @@ struct BackupView: View {
         receipt = nil
         Task {
             defer { progress = nil }
-            guard model.sessionEpoch == epoch, model.unlocked else { return }
+            guard model.sessionEpoch == epoch, model.unlocked, transfer != .backup || model.hasPassword else { return }
             do {
                 let input = transfer.request(in: directory)
                 let report = try await BackupFiles.access(directory) { try await model.object(input) }

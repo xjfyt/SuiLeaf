@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NotebookDirectory: View {
     @EnvironmentObject private var model: SuiModel
+    @Environment(\.accessibilityReduceMotion) private var still
     @Binding var path: [String]
     let folders: [NotebookFolder]
     @State private var expanded = false
@@ -34,7 +35,9 @@ struct NotebookDirectory: View {
                             .contentShape(Rectangle())
                     }
                     if folders.count > 3 {
-                        Button { expanded.toggle() } label: {
+                        Button {
+                            withAnimation(still ? nil : LeafMotion.selection) { expanded.toggle() }
+                        } label: {
                             HStack(spacing: 6) {
                                 Text(expanded ? "收起" : "全部 \(folders.count)")
                                 Image(systemName: expanded ? "chevron.up" : "chevron.down")
@@ -98,7 +101,7 @@ struct NotebookDirectory: View {
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
                 }.frame(minHeight: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(LeafPressStyle(row: true))
             .accessibilityActions {
                 if folder.identity != nil {
                     Button("重命名笔记本", action: rename)
@@ -114,7 +117,8 @@ struct NotebookDirectory: View {
             Button(action: compose) {
                 Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
+            .buttonStyle(LeafPressStyle())
+            .foregroundStyle(Color.pine)
             .accessibilityLabel("在\(folder.name)中新建笔记")
             .disabled(folder.isNotebook && folder.identity == nil)
         }

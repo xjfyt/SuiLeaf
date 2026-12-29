@@ -24,6 +24,7 @@ struct NoteEditor: View {
 
     @EnvironmentObject private var model: SuiModel
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var pageID: UUID?
     @State private var libraryGeneration: Int?
     @StateObject private var draft: NoteDraft
@@ -202,7 +203,7 @@ struct NoteEditor: View {
                     .padding(.vertical, 5)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LeafPressStyle(row: true))
                 .accessibilityHint("查看笔记信息")
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 4) }
                 HStack(spacing: 5) {
@@ -241,7 +242,7 @@ struct NoteEditor: View {
                     Text(verbatim: icon).font(.title).frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(LeafPressStyle())
                 .accessibilityLabel("更换图标，\(icon)")
                 .disabled(tools.composing)
             }
@@ -345,8 +346,10 @@ struct NoteEditor: View {
                     addLink: { panel = .links },
                     addTable: { panel = .tables }
                 ) { componentActions }
+                .transition(still ? AnyTransition.identity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(still ? nil : .easeInOut(duration: 0.18), value: draft.preview)
     }
 
     @ToolbarContentBuilder private var controls: some ToolbarContent {

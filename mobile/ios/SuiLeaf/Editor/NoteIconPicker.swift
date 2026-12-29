@@ -54,6 +54,8 @@ struct NoteIconCatalog {
 
 struct NoteIconPicker: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var still
+    @Namespace private var selection
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 28
     @State private var category: String
     @State private var search = ""
@@ -111,15 +113,22 @@ struct NoteIconPicker: View {
                                 .font(.subheadline.weight(active ? .semibold : .regular))
                                 .foregroundStyle(active ? Color.pine : Color.secondary)
                                 .padding(.horizontal, 6).frame(minWidth: 44, minHeight: 44)
-                                .background(active ? Color.pine.opacity(0.12) : .clear, in: Capsule())
+                                .background {
+                                    if active {
+                                        Capsule().fill(Color.pine.opacity(0.14))
+                                            .matchedGeometryEffect(id: "category", in: selection)
+                                            .allowsHitTesting(false)
+                                    }
+                                }
                                 .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(LeafPressStyle())
                         .accessibilityAddTraits(active ? .isSelected : [])
                         .id(name)
                     }
                 }
                 .padding(.horizontal, 6)
+                .animation(still ? nil : LeafMotion.selection, value: category)
             }
             .scrollIndicators(.hidden)
             .fixedSize(horizontal: false, vertical: true)
@@ -127,6 +136,11 @@ struct NoteIconPicker: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .onAppear { proxy.scrollTo(category, anchor: .center) }
+            .onChange(of: category) { _, next in
+                withAnimation(still ? nil : LeafMotion.selection) {
+                    proxy.scrollTo(next, anchor: .center)
+                }
+            }
         }
     }
 
@@ -149,7 +163,7 @@ struct NoteIconPicker: View {
                                     .overlay { if active { Circle().stroke(Color.pine, lineWidth: 1.5) } }
                                     .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(LeafPressStyle())
                             .accessibilityAddTraits(active ? .isSelected : [])
                             .id(entry.id)
                         }

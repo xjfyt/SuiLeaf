@@ -1,7 +1,7 @@
 PRODUCT_BUNDLE_IDENTIFIER = com.xjfyt.suileaf
 PRODUCT_NAME = SuiLeaf
 GENERATE_INFOPLIST_FILE = YES
-INFOPLIST_KEY_CFBundleDisplayName = 岁笺
+INFOPLIST_KEY_CFBundleDisplayName = SuiLeaf
 INFOPLIST_KEY_NSFaceIDUsageDescription = 仅在你启用快捷解锁后，验证身份以打开这台设备上的笔记库。
 INFOPLIST_FILE = Info.plist
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = NO

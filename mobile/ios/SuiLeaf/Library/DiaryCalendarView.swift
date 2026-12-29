@@ -10,6 +10,7 @@ struct DiaryCalendarView: View {
     @State private var index = DiaryIndex([])
     @State private var choosing = false
     @State private var draftDate = Date.now
+    @Namespace private var marker
 
     var body: some View {
         ScrollView {
@@ -96,12 +97,12 @@ struct DiaryCalendarView: View {
         }
         .font(.callout.weight(.semibold))
         .foregroundStyle(Color.pine)
-        .buttonStyle(.plain)
+        .buttonStyle(LeafPressStyle())
         .leafGlassSurface(radius: 22, interactive: true)
     }
 
     private func select(_ date: Date) {
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { selection = date }
+        withAnimation(reduceMotion ? nil : LeafMotion.selection) { selection = date }
     }
 
     private func calendarButton(_ date: Date) -> some View {
@@ -120,11 +121,17 @@ struct DiaryCalendarView: View {
             }
             .foregroundStyle(selected ? Color.paper : current || count > 0 ? Color.pine : Color.ink)
             .padding(.top, 5).frame(maxWidth: .infinity, minHeight: 44)
-            .background { if selected { Circle().fill(Color.pine) } }
+            .background {
+                if selected {
+                    Circle().fill(Color.pine)
+                        .matchedGeometryEffect(id: "day", in: marker)
+                        .allowsHitTesting(false)
+                }
+            }
             .overlay { if current { Circle().stroke(Color.pine, lineWidth: 1) } }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LeafPressStyle())
         .accessibilityLabel("\(day) 日，\(count) 篇笔记")
         .accessibilityValue(current ? "今天" : "")
         .accessibilityAddTraits(selected ? .isSelected : [])

@@ -26,7 +26,7 @@ enum BackupFiles {
             }
             let day = Date.now.formatted(Date.ISO8601FormatStyle(timeZone: .current).year().month().day())
             let suffix = String(number.uuidString.prefix(12))
-            let filename = self == .backup ? "岁笺-\(day)-\(suffix).suileaf" : "岁笺-导出-\(day)-\(suffix)"
+            let filename = self == .backup ? "SuiLeaf-\(day)-\(suffix).suileaf" : "SuiLeaf-Export-\(day)-\(suffix)"
             return ["op": rawValue, "path": directory.appendingPathComponent(filename).path]
         }
     }

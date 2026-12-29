@@ -10,7 +10,7 @@ struct SyncSettings: View {
     @State private var editing = false
 
     private var status: Object { model.status }
-    private var configured: Bool { status.flag("configured") }
+    private var configured: Bool { model.hasPassword && status.flag("configured") }
     private var syncing: Bool { status.flag("syncing") }
     private var pending: Int { status["pending"] as? Int ?? 0 }
     private var conflicts: Int { status["conflicts"] as? Int ?? 0 }
@@ -39,6 +39,9 @@ struct SyncSettings: View {
                     Text("待上传 \(pending) 项 · \(conflicts) 项冲突")
                         .monospacedDigit()
                         .contentTransition(.numericText())
+                } else if !model.hasPassword {
+                    Text("请先在设置中添加库密码，再连接 S3 或创建加密备份。")
+                        .lineSpacing(3)
                 } else {
                     Text("连接自己的 S3 存储，在手机和电脑上继续写。")
                         .lineSpacing(3)
@@ -63,7 +66,7 @@ struct SyncSettings: View {
             .controlSize(.large)
             .buttonBorderShape(.capsule)
             .leafGlassAction(prominent: true)
-            .disabled(syncing || working)
+            .disabled(!model.hasPassword || syncing || working)
             .padding(.top, 3)
         }
         .frame(maxWidth: .infinity)
@@ -135,10 +138,12 @@ struct SyncSettings: View {
                     BackupView()
                 } label: {
                     SyncOptionLabel(symbol: "archivebox.fill", title: "备份与迁移",
-                                    subtitle: "加密备份、导入与导出")
+                                    subtitle: model.hasPassword ? "加密备份、导入与导出" : "本机导入与导出")
                 }
             } footer: {
-                Text("定期将加密备份存放在另一处，便于误删或换机后恢复。")
+                if model.hasPassword {
+                    Text("定期将加密备份存放在另一处，便于误删或换机后恢复。")
+                }
             }
             .listRowBackground(Color.surface)
         }
@@ -191,7 +196,7 @@ struct SyncSettings: View {
             let result = try await model.object(["op": "status"])
             guard model.sessionEpoch == epoch, !Task.isCancelled else { return }
             model.applySyncStatus(result)
-            if result.flag("configured") {
+            if configured {
                 let value = try await model.object(["op": "syncConfig"])
                 guard model.sessionEpoch == epoch, !Task.isCancelled else { return }
                 profile = S3Profile(value)
@@ -207,12 +212,12 @@ struct SyncSettings: View {
     }
 
     private func submit(_ request: Object) {
-        guard !working, model.unlocked, !syncing else { return }
+        guard !working, model.unlocked, model.hasPassword, !syncing else { return }
         working = true
         let epoch = model.sessionEpoch
         Task {
             defer { working = false }
-            guard model.sessionEpoch == epoch, model.unlocked else { return }
+            guard model.sessionEpoch == epoch, model.unlocked, model.hasPassword else { return }
             do {
                 let result = try await model.object(request)
                 guard model.sessionEpoch == epoch else { return }
@@ -298,7 +303,7 @@ struct BootstrapView: View {
                                     subtitle: "选择文件，用库密码或恢复码打开")
                 }
             } footer: {
-                Text("仅适用于尚未建立本地库的设备。恢复后，单独加锁的笔记依然需要原来的密码。")
+                Text("恢复后，单独加锁的笔记依然需要原来的密码。")
             }
             .listRowBackground(Color.surface)
         }

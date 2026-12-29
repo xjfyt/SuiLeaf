@@ -118,7 +118,7 @@ struct LibraryNoteRow: View {
             }
             .padding(.vertical, 6).contentShape(Rectangle())
         }
-        .buttonStyle(.plain).privacySensitive()
+        .buttonStyle(LeafPressStyle(row: true)).privacySensitive()
     }
 }
 
@@ -139,7 +139,7 @@ struct NotebookTreeRow: View {
         HStack(spacing: 0) {
             if row.hasChildren {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { toggle() }
+                    withAnimation(reduceMotion ? nil : LeafMotion.selection) { toggle() }
                 } label: {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -173,6 +173,7 @@ struct NotebookTreeRow: View {
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .contentShape(Rectangle())
             }
+            .buttonStyle(LeafPressStyle(row: true))
             .disabled(note.object.flag("conflict"))
             .accessibilityValue("第 \(row.depth + 1) 级")
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -187,7 +188,7 @@ struct NotebookTreeRow: View {
                 .accessibilityLabel("在\(note.title)下新建子文档")
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(LeafPressStyle())
         .padding(.leading, indent)
         .background(Color.pine.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 14))
         .privacySensitive()

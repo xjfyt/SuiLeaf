@@ -57,7 +57,7 @@ struct SyncCoordinator: View {
         return SyncSchedule(
             epoch: model.sessionEpoch,
             active: model.unlocked && !model.locking && !model.sealedFailure && phase == .active,
-            configured: model.status.flag("configured"),
+            configured: model.hasPassword && model.status.flag("configured"),
             automatic: model.status.flag("autoSync"),
             online: network.online,
             busy: busy,

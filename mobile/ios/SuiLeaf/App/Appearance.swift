@@ -8,7 +8,7 @@ enum LeafMode: String, CaseIterable, Identifiable {
         switch self {
         case .system: "跟随系统"
         case .light: "浅色"
-        case .abyss: "深海 Abyss"
+        case .abyss: "深色"
         }
     }
 

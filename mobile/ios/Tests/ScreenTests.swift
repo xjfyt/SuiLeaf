@@ -10,15 +10,17 @@ private struct ScreenFixture: SuiTransport {
     }
 
     let note: Object
+    let localOnly: Bool
     let queries = QueryCounter()
 
-    init() {
+    init(localOnly: Bool = false) {
+        self.localOnly = localOnly
         let day = DiaryDays().key(.now)
         note = [
             "kind":"note", "id":"first", "rev":"a", "date":day, "title":"沿着河岸走了五公里",
             "body":"风比昨天温和，路过书店，买了一本旧诗集。\n\n## 明日计划\n- [ ] 读完第一章",
             "updatedAt":day, "tags":["散步","阅读"], "favorite":true,
-            "path":"日记", "parentId":"month", "icon":"🌿"
+            "path":"日记", "parentId":"month", "icon":"👟"
         ]
     }
 
@@ -28,10 +30,13 @@ private struct ScreenFixture: SuiTransport {
         try permit.check()
         switch request.string("op") {
         case "status":
-            return ["unlocked":true, "exists":true, "vaultId":"fixture"] as Object
+            return ["unlocked":true, "exists":true, "vaultId":"fixture", "canRestore":localOnly,
+                    "autoOpen":localOnly, "hasPassword":!localOnly] as Object
         case "notebooks":
+            if localOnly { return [Object]() }
             return [["id":"bound", "path":"旅行", "rev":"c"], ["id":"diary", "path":"日记", "rev":"v"]]
         case "overview":
+            if localOnly { return [Object]() }
             let parts = note.string("date").split(separator: "-")
             return [note, [
                 "kind":"note", "id":"year", "rev":"a1", "title":"\(parts[0])年", "path":"日记", "icon":"📔"
@@ -80,19 +85,23 @@ final class ScreenTests: XCTestCase {
         await model.didUnlock()
         XCTAssertEqual(model.notes.count, 4)
         model.currentNoteID = fixture.note.string("id")
-        let empty = SuiModel(bridge: fixture)
+        let empty = SuiModel(bridge: ScreenFixture(localOnly: true))
+        await empty.didUnlock()
         var linked = fixture.note
         linked["body"] = fixture.note.string("body") + "\n\n![[table:books]]"
         let screens: [(String, AnyView)] = [
-            ("Welcome", AnyView(Welcome().environmentObject(empty))),
+            ("LocalSettings", AnyView(NavigationStack { SettingsView() }.environmentObject(empty))),
+            ("SetPassword", AnyView(NavigationStack {
+                CredentialForm(action: .initialPassword, vaultID: "fixture", epoch: empty.sessionEpoch)
+            }.environmentObject(empty))),
             ("UnlockDark", AnyView(Welcome())),
             ("Home", AnyView(WritingDesk())),
             ("Editor", AnyView(NoteEditor(note: fixture.note))),
             ("EditorDark", AnyView(NoteEditor(note: fixture.note))),
             ("Notebook", AnyView(NotebookView())),
             ("NotebookDark", AnyView(NotebookView())),
-            ("Icons", AnyView(NoteIconPicker(current: "🌿") { _ in })),
-            ("IconsDark", AnyView(NoteIconPicker(current: "🌿") { _ in })),
+            ("Icons", AnyView(NoteIconPicker(current: "👟") { _ in })),
+            ("IconsDark", AnyView(NoteIconPicker(current: "👟") { _ in })),
             ("TableLink", AnyView(NoteEditor(note: linked))),
             ("Ledger", AnyView(NavigationStack { TableDetailView(tableID: "ledger") })),
             ("Calendar", AnyView(NavigationStack { DiaryCalendarView() })),

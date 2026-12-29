@@ -176,7 +176,7 @@ struct S3ConnectionView: View {
         .scrollDismissesKeyboard(.interactively)
         .scrollContentBackground(.hidden)
         .background(Color.paper)
-        .disabled(working)
+        .disabled(working || !canConnect)
         .navigationBarBackButtonHidden(working)
         .interactiveDismissDisabled(working)
         .onChange(of: profile) { _, _ in
@@ -231,6 +231,12 @@ struct S3ConnectionView: View {
         }
     }
 
+    private var canConnect: Bool {
+        guard !model.locking, !model.sealedFailure else { return false }
+        if bootstrap { return !model.unlocked && !model.status.flag("exists") }
+        return model.unlocked && model.hasPassword
+    }
+
     private func clearSecrets() {
         confirm = nil
         profile.accessKey = ""
@@ -262,8 +268,7 @@ struct S3ConnectionView: View {
     }
 
     private func perform(_ action: Action) {
-        guard !working, phase == .active, !model.locking, !model.sealedFailure, model.unlocked != bootstrap,
-              !bootstrap || !model.status.flag("exists") else { return }
+        guard !working, phase == .active, canConnect else { return }
         let epoch = model.sessionEpoch
         working = true
         message = ""
@@ -277,7 +282,7 @@ struct S3ConnectionView: View {
         }
         Task {
             defer { working = false }
-            guard epoch == model.sessionEpoch, model.unlocked != bootstrap else { return }
+            guard epoch == model.sessionEpoch, phase == .active, canConnect else { return }
             do {
                 let reply = try await model.object(request)
                 guard epoch == model.sessionEpoch else { return }

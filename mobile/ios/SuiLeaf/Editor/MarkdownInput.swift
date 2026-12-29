@@ -192,6 +192,7 @@ struct MarkdownBar<InsertActions: View>: View {
     @ViewBuilder let insertActions: () -> InsertActions
     @ScaledMetric(relativeTo: .body) private var symbolWidth: CGFloat = 44
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var glass
 
     private var side: CGFloat { min(64, max(44, symbolWidth)) }
     private var slash: Bool { tools.offeringCommands && !tools.composing }
@@ -210,6 +211,7 @@ struct MarkdownBar<InsertActions: View>: View {
                     .accessibilityLabel("插入组件")
                     .disabled(tools.composing)
                     .leafGlassSurface(radius: (side + 6) / 2, interactive: true)
+                    .leafGlassID("insert", in: glass)
                 }
                 GeometryReader { geometry in
                     let width = max(0, geometry.size.width - 12)
@@ -225,21 +227,24 @@ struct MarkdownBar<InsertActions: View>: View {
                     .frame(width: width, height: side + 6)
                     .padding(.horizontal, 6)
                     .disabled(tools.composing)
+                    .buttonStyle(LeafPressStyle())
                 }
-                .id(slash)
                 .frame(height: side + 6)
                 .clipShape(Capsule())
                 .leafGlassSurface(radius: (side + 6) / 2)
+                .leafGlassID("format", in: glass)
                 if slash {
                     button("收起命令", "xmark") { tools.offeringCommands = false }
                         .padding(3)
                         .leafGlassSurface(radius: (side + 6) / 2, interactive: true)
+                        .leafGlassID("dismiss", in: glass)
                 } else if tools.hasFocus {
                     button("收起键盘", "keyboard.chevron.compact.down") {
                         tools.input?.resignFirstResponder()
                     }
                     .padding(3)
                     .leafGlassSurface(radius: (side + 6) / 2, interactive: true)
+                    .leafGlassID("dismiss", in: glass)
                 }
             }
             .buttonStyle(.plain)
@@ -249,7 +254,8 @@ struct MarkdownBar<InsertActions: View>: View {
         .frame(maxWidth: 780)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: slash)
+        .animation(reduceMotion ? nil : LeafMotion.selection, value: slash)
+        .animation(reduceMotion ? nil : LeafMotion.selection, value: tools.hasFocus)
     }
 
     private struct Tool {
