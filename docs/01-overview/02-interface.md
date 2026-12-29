@@ -14,6 +14,10 @@
 
 桌面[交互动效](../../crates/suileaf-desktop/src/ui/motion.rs)包含悬停高光、按下收缩、释放回弹、选中背景滑动和页面切换。按压时的[折射](../../crates/suileaf-desktop/src/ui/reflection.rs)集中在控件边缘，文字和点击区域保持稳定。启用减少动态效果时保留选中状态，避免强位移。离开会话时清空旧页面的动效状态。
 
+桌面[搜索浮层](../../crates/suileaf-desktop/src/palette.rs)把唯一的查询框放在顶端。空查询显示快捷动作和最近修改，输入后展示命中片段，底部保留范围切换。它和[设置浮层](../../crates/suileaf-desktop/src/settings/modal.rs)共用[底页保存与恢复](../../crates/suileaf-desktop/src/shell/modal.rs)，窗外单击只负责关闭。底页不参与交互，锁库清空悬挂页面。
+
+[右键菜单](../../crates/suileaf-desktop/src/context_menu.rs)按命中位置列出动作。目录操作针对点中的行，正文操作保留已有选区。移动端对应使用长按和系统选区菜单。笔记本与文档共用图标选择，内置收支仅通过笔记访问。
+
 ## 二、平台适配
 
 | 平台 | 适配目标 | 复核重点 |
