@@ -231,3 +231,33 @@ fn damaged_attachment_never_publishes_partial_output() -> Result<()> {
     assert!(!output.exists());
     Ok(())
 }
+
+#[test]
+fn invalid_document_chains_and_dynamic_icons_are_not_exported() {
+    let notes = [
+        json!({"id":"loop_a", "parentId":"loop_b", "path":"日记/旧标题", "siyuanId":"a"}),
+        json!({"id":"loop_b", "parentId":"loop_a", "path":"日记/旧标题", "siyuanId":"b"}),
+        json!({"id":"visible", "parentId":"missing", "path":"日记/旧标题", "icon":"👋"}),
+        json!({"id":"child", "parentId":"visible", "path":"日记/旧标题"}),
+        json!({"id":"book", "sourcePath":"日记/旧标题/缺失", "path":"日记", "icon":"api/icon/getDynamicIcon", "sourceIcon":"https://example.invalid/icon.svg"}),
+        json!({"id":"renamed", "parentId":"book", "path":"日记", "sourcePath":"日记/旧标题"}),
+    ].map(|obj| (obj, Edits::new()));
+    let mut stats = Report::default();
+    let projected = tree::project(&notes, &[json!({"path":"日记"})], &mut stats);
+    for entry in &projected[..3] {
+        assert!(entry.get("parentId").is_none());
+    }
+    assert_eq!(projected[2]["icon"], "👋");
+    assert_eq!(projected[3]["parentId"], "visible");
+    assert_eq!(projected[4]["path"], "日记");
+    assert_eq!(projected[5]["parentId"], "book");
+    let raw = json!(projected).to_string();
+    for hidden in ["旧标题", "example.invalid", "getDynamicIcon", "missing"] {
+        assert!(!raw.contains(hidden));
+    }
+    let report = stats.finish(1, notes.len(), 0, 0);
+    assert_eq!(report["incomplete"], true);
+    assert_eq!(report["reducedHierarchy"], 6);
+    assert_eq!(report["omittedIcons"], 1);
+    assert_eq!(report["skipped"], 0);
+}

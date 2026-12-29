@@ -14,6 +14,8 @@ use sha2::{Digest, Sha256};
 use suileaf_store::{Vault, normalize_notebook_path};
 use suileaf_tables::{export_csv, ledger_table, query};
 
+mod tree;
+
 const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Default)]
@@ -28,6 +30,8 @@ struct Report {
     missing: usize,
     csv_skipped: usize,
     formula_errors: usize,
+    reduced_hierarchy: usize,
+    omitted_icons: usize,
     rows: usize,
 }
 
@@ -65,7 +69,9 @@ impl Report {
             "orphanAssets": self.orphan_assets, "oversizedAssets": self.too_large,
             "missingAssets": self.missing, "csvSkipped": self.csv_skipped,
             "formulaErrors": self.formula_errors, "skipped": skipped,
-            "incomplete": skipped + self.missing + self.csv_skipped + self.formula_errors > 0
+            "reducedHierarchy": self.reduced_hierarchy, "omittedIcons": self.omitted_icons,
+            "incomplete": skipped + self.missing + self.csv_skipped + self.formula_errors
+                + self.reduced_hierarchy + self.omitted_icons > 0
         })
     }
 }
@@ -519,8 +525,8 @@ pub(crate) fn write_export(vault: &Vault, dir: &Path) -> Result<Value> {
         files.insert(format!("table:{key}"), path.to_owned());
         table_index.push(entry);
     }
-    let mut note_index = Vec::new();
-    for (obj, edits) in notes {
+    let mut note_index = tree::project(&notes, &notebooks, &mut stats);
+    for ((obj, edits), entry) in notes.into_iter().zip(&mut note_index) {
         let path = files.get(id(&obj)?).context("笔记索引不完整")?;
         let body = render(
             obj["body"].as_str().context("笔记缺少正文")?,
@@ -529,23 +535,20 @@ pub(crate) fn write_export(vault: &Vault, dir: &Path) -> Result<Value> {
             &files,
         );
         write_text(&dir.join(path), &body)?;
-        let mut entry = json!({"file":path});
+        entry["file"] = json!(path);
         for field in [
             "id",
             "title",
             "date",
-            "path",
             "tags",
-            "icon",
             "favorite",
             "createdAt",
             "updatedAt",
         ] {
-            if let Some(value) = obj.get(field).filter(|v| field != "path" || v.is_string()) {
+            if let Some(value) = obj.get(field) {
                 entry[field] = value.clone();
             }
         }
-        note_index.push(entry);
     }
     let report = stats.finish(
         notebooks.len(),

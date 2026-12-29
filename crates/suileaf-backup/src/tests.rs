@@ -273,3 +273,88 @@ fn empty_notebooks_preserve_identity_history_and_logical_paths_only() -> Result<
     assert!(!output.join("试验组").exists());
     Ok(())
 }
+
+#[test]
+fn nested_documents_keep_their_icons_and_do_not_publish_hidden_ancestor_names() -> Result<()> {
+    let temp = tempdir()?;
+    let path = |name: &str| temp.path().join(name);
+    let (mut source, _) = Vault::create(&path("source"), PASSWORD)?;
+    let root = source.put(
+        "year",
+        "note",
+        None,
+        &json!({"title":"隐私示例年","body":"根文档","path":"日记","icon":"📅"}),
+        None,
+    )?;
+    let month = json!({
+        "title":"2月","body":"正文","path":"日记/隐私示例年","icon":"🌱",
+        "parentId":"year","siyuanId":"old","notebook":{"name":"日记"}
+    });
+    let day = json!({
+        "title":"29日","body":"正文","path":"日记","sourcePath":"日记/隐私示例年/2月",
+        "icon":"🧑‍🌾","sourceIcon":"1f9d1-200d-1f33e","parentId":"month","siyuanId":"new",
+        "notebook":{"name":"日记"}
+    });
+    let imported = [("month", month), ("day", day)];
+    let skipped = source.import_new(
+        imported
+            .into_iter()
+            .map(|(id, data)| Ok(json!({"id":id, "kind":"note", "data":data}))),
+    )?;
+    assert!(skipped.is_empty());
+    let read = |dir: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(
+            path(dir).join("manifest.json"),
+        )?)?)
+    };
+    let note = |m: &Value, key: &str| -> Value {
+        m["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == key)
+            .unwrap()
+            .clone()
+    };
+    let report = export(&mut source, &path("visible"))?;
+    assert_eq!(report["incomplete"], false);
+    let visible = read("visible")?;
+    let month = note(&visible, "month");
+    assert_eq!(month["parentId"], "year");
+    assert_eq!(month["path"], "日记");
+    assert_eq!(month["sourcePath"], "日记/隐私示例年");
+    let day = note(&visible, "day");
+    assert_eq!(day["parentId"], "month");
+    assert_eq!(day["sourcePath"], "日记/隐私示例年/2月");
+    assert_eq!(day["icon"], "🧑‍🌾");
+    assert_eq!(day["sourceIcon"], "1f9d1-200d-1f33e");
+
+    source.protect(
+        "year",
+        root["rev"].as_str().context("revision")?,
+        None,
+        Some(LOCK),
+    )?;
+    let file = path("copy.suileaf");
+    backup(&mut source, &file)?;
+    let mut restored = restore(&file, &path("restored"), PASSWORD)?;
+    for key in ["day", "month"] {
+        assert_eq!(restored.get(key, None)?, source.get(key, None)?);
+    }
+    assert!(restored.get("year", None).is_err());
+    assert_eq!(restored.get("year", Some(LOCK))?["icon"], "📅");
+    let report = export(&mut restored, &path("redacted"))?;
+    assert_eq!(report["notes"], 2);
+    assert_eq!(report["excludedLocked"], 1);
+    assert_eq!(report["reducedHierarchy"], 2);
+    let redacted = read("redacted")?;
+    assert!(!redacted.to_string().contains("隐私示例年"));
+    let month = note(&redacted, "month");
+    assert!(month.get("parentId").is_none());
+    assert_eq!(month["path"], "日记");
+    let day = note(&redacted, "day");
+    assert_eq!(day["parentId"], "month");
+    assert_eq!(day["icon"], "🧑‍🌾");
+    assert!(day.get("sourcePath").is_none());
+    Ok(())
+}
