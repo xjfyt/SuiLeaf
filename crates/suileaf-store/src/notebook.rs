@@ -14,6 +14,9 @@ use crate::{
 mod tests;
 
 mod icon;
+mod moving;
+mod selection;
+mod trash;
 
 impl Record {
     /// Called for both local writes and authenticated remote replay. A
@@ -200,13 +203,19 @@ impl Vault {
     /// Reserve the writer before examining the source, checking for destination
     /// collisions, or calculating moves. No record is changed during the scan.
     pub fn rename_notebook(&mut self, path: &str, new_path: &str, rev: &str) -> Result<Value> {
+        let tx = self.write()?;
+        let result = self.rename_notebook_in_tx(path, new_path, rev)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    fn rename_notebook_in_tx(&self, path: &str, new_path: &str, rev: &str) -> Result<Value> {
         let source = normalize_notebook_path(path)?;
         let target = normalize_notebook_path(new_path)?;
         ensure!(
             !at_or_below(&target, &source),
             "cannot move a notebook into itself"
         );
-        let tx = self.write()?;
         let (root, _, _) = self.editable_notebook(&source, rev)?;
         let root_id = &root.meta.id;
         let mut plan = MovePlan::default();
@@ -252,7 +261,6 @@ impl Vault {
         result["skippedLocked"] = json!(plan.locked);
         result["skippedDeleted"] = json!(plan.deleted);
         result["skippedConflicts"] = json!(plan.conflicts);
-        tx.commit()?;
         Ok(result)
     }
 }

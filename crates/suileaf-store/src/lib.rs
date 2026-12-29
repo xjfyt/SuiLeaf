@@ -296,14 +296,19 @@ impl Vault {
     pub fn set_local_batch(&mut self, changes: &[(&str, &Value)]) -> Result<()> {
         let tx = self.write()?;
         for (key, input) in changes {
-            let value = Zeroizing::new(serde_json::to_string(input)?);
-            tx.execute(
-                "INSERT INTO local(name,value) VALUES (?1,?2)
-                ON CONFLICT(name) DO UPDATE SET value=excluded.value",
-                params![format!("setting/{key}"), &*value],
-            )?;
+            self.set_local_in_tx(key, input)?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    fn set_local_in_tx(&self, key: &str, input: &Value) -> Result<()> {
+        let value = Zeroizing::new(serde_json::to_string(input)?);
+        self.conn.execute(
+            "INSERT INTO local(name,value) VALUES (?1,?2)
+                ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+            params![format!("setting/{key}"), &*value],
+        )?;
         Ok(())
     }
 

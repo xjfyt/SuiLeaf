@@ -186,7 +186,7 @@ impl Vault {
 
     /// A fresh link needs a provably acyclic chain. Read-only breadcrumbs
     /// instead stop at an unresolved, deleted or protected ancestor.
-    fn note_chain(&self, id: &str, child: Option<&str>) -> Result<Vec<Value>> {
+    pub(crate) fn note_chain(&self, id: &str, child: Option<&str>) -> Result<Vec<Value>> {
         let mut seen = HashSet::new();
         let mut items = Vec::<Value>::new();
         let mut cursor = Some(id.to_owned());

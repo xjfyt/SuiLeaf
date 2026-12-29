@@ -525,6 +525,20 @@ impl Vault {
 
     pub fn delete(&mut self, id: &str, rev: &str, password: Option<&str>) -> Result<()> {
         let tx = self.write()?;
+        self.delete_in_tx(id, rev, password, &json!({}))?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // The caller owns the write reservation. A group marker lives in the
+    // encrypted body and is never part of the displayed trash metadata.
+    pub(crate) fn delete_in_tx(
+        &self,
+        id: &str,
+        rev: &str,
+        password: Option<&str>,
+        marker: &Value,
+    ) -> Result<Value> {
         let heads = self.heads(id)?;
         check_revision(&heads, rev)?;
         let item = &heads[0];
@@ -537,12 +551,10 @@ impl Vault {
             &heads,
             &item.access,
             &ring,
-            &json!({}),
+            marker,
             true,
             false,
-        )?;
-        tx.commit()?;
-        Ok(())
+        )
     }
 
     pub fn restore(
@@ -553,6 +565,18 @@ impl Vault {
         password: Option<&str>,
     ) -> Result<Value> {
         let tx = self.write()?;
+        let restored = self.restore_in_tx(id, rev, target_rev, password)?;
+        tx.commit()?;
+        Ok(restored)
+    }
+
+    pub(crate) fn restore_in_tx(
+        &self,
+        id: &str,
+        rev: &str,
+        target_rev: &str,
+        password: Option<&str>,
+    ) -> Result<Value> {
         let heads = self.heads(id)?;
         check_revision(&heads, rev)?;
         let item = &heads[0];
@@ -594,7 +618,7 @@ impl Vault {
             )?;
         }
         self.check_links(id, &item.meta.kind, &body, item.access.locked, password)?;
-        let result = self.append(
+        self.append(
             id,
             &item.meta.kind,
             &heads,
@@ -603,8 +627,6 @@ impl Vault {
             &body,
             false,
             false,
-        )?;
-        tx.commit()?;
-        Ok(result)
+        )
     }
 }
