@@ -93,8 +93,17 @@ impl Editor {
         grid::at_table(self.text(), &parsed, self.caret(), self.cursor.anchor)
     }
 
+    pub(crate) fn table_context(&self) -> Option<grid::TableContext> {
+        if !self.text().contains('|') {
+            return None;
+        }
+        let (_, _, _, parsed) = self.parsed();
+        grid::table_context(self.text(), &parsed, self.caret(), self.cursor.anchor)
+    }
+
     /// 工具栏与快捷键共用命令。当前上下文不适用时返回 false，不修改正文。
     pub fn command(&mut self, name: &str) -> bool {
+        self.cancel_column_drag();
         if name == "closeFind" && self.find.is_some() {
             self.find = None;
             self.preedit("");
@@ -131,9 +140,12 @@ impl Editor {
                 true
             }
             "undo" | "redo" => self.undo(name == "redo"),
-            "table" | "row" | "column" | "deleteRow" | "deleteColumn" | "moveRowUp"
-            | "moveRowDown" | "moveColumnLeft" | "moveColumnRight" | "sortAsc" | "sortDesc"
-            | "alignLeft" | "alignRight" | "alignCenter" | "breakCell" => self.grid(name, ""),
+            "widenColumn" | "narrowColumn" | "resetWidths" => self.change_width(name),
+            _ if name.starts_with("table:") => self.grid(name, ""),
+            "table" | "rowAbove" | "row" | "columnLeft" | "column" | "clearCells"
+            | "deleteTable" | "deleteRow" | "deleteColumn" | "moveRowUp" | "moveRowDown"
+            | "moveColumnLeft" | "moveColumnRight" | "sortAsc" | "sortDesc" | "alignLeft"
+            | "alignRight" | "alignCenter" | "breakCell" => self.grid(name, ""),
             _ => self.format(name, None),
         }
     }

@@ -402,3 +402,128 @@ fn menu_table_commands_follow_current_selection_and_undo() {
     editor.command("selectAll");
     assert!(!editor.in_table());
 }
+
+#[test]
+fn table_size_and_deletion_preserve_text_and_block_boundaries() {
+    let mut editor = edit("前言\r\n\r\n后记");
+    let pos = editor.text().find("后记").unwrap();
+    editor.jump(pos);
+    for invalid in ["table:0x2", "table:2x13", "table:21x1", "table:abc"] {
+        assert!(!editor.command(invalid));
+    }
+    assert_eq!(editor.revision(), 0);
+    assert!(editor.command("table:4x2"));
+    assert_eq!(editor.selection(), "第 1 列");
+    let inserted = editor.text().to_owned();
+    assert_eq!(inserted.matches("|  |  |\r\n").count(), 4);
+    assert!(editor.command("deleteTable"));
+    assert_eq!(editor.text(), "前言\r\n\r\n后记");
+    assert_eq!(editor.caret(), pos);
+    assert!(editor.command("undo"));
+    assert_eq!(editor.text(), inserted);
+    assert_eq!(editor.selection(), "第 1 列");
+    assert!(editor.command("undo"));
+    assert_eq!(editor.text(), "前言\r\n\r\n后记");
+    assert!(!editor.command("deleteTable"));
+    editor.load("```md\n| a | b |\n|---|---|\n| 1 | 2 |\n```");
+    editor.jump(editor.text().find('a').unwrap());
+    assert!(!editor.command("deleteTable"));
+    assert!(!editor.command("widenColumn"));
+    assert_eq!(editor.revision(), 0);
+}
+
+#[test]
+fn table_column_widths_follow_columns_and_preserve_crlf_and_alignment() {
+    let note = "| 物品 | 花费 |\r\n| :-------- | ------------: |\r\n| ☕️ | 26 |\r\n";
+    let mut editor = edit(note);
+    editor.jump(note.find("26").unwrap());
+    editor.move_to(editor.caret() + 2, true);
+    assert!(editor.command("widenColumn"));
+    assert_eq!(grid::widths(editor.text()).unwrap(), [64., 128.]);
+    assert_eq!(editor.selection(), "26");
+    assert!(editor.command("alignCenter"));
+    assert!(
+        editor
+            .text()
+            .contains("| :-------- | :----------------: |\r\n")
+    );
+    assert!(editor.command("moveColumnLeft"));
+    assert_eq!(grid::widths(editor.text()).unwrap(), [128., 64.]);
+    assert!(editor.command("columnLeft"));
+    assert_eq!(grid::widths(editor.text()).unwrap(), [128., 128., 64.]);
+    assert!(editor.command("deleteColumn"));
+    assert_eq!(grid::widths(editor.text()).unwrap(), [128., 64.]);
+    assert!(editor.command("resetWidths"));
+    assert!(editor.text().contains("| :---: | :--- |\r\n"));
+    assert!(grid::widths(editor.text()).is_none());
+    assert!(!editor.text().replace("\r\n", "").contains('\n'));
+    assert!(editor.command("undo"));
+    assert_eq!(grid::widths(editor.text()).unwrap(), [128., 64.]);
+}
+
+#[test]
+fn table_expansion_and_clear_cells_keep_the_rest_of_the_grid() {
+    let mut editor = edit("| 名称 | 数量 |\n| -------- | ------------: |\n| 纸 | 1 |\n| 笔 | 2 |");
+    editor.jump(editor.text().find("1").unwrap());
+    editor.paste("8\t束\n9\t支");
+    assert_eq!(grid::widths(editor.text()).unwrap(), [64., 96., 128.]);
+    let pasted = editor.text().to_owned();
+    editor.jump(pasted.find('8').unwrap());
+    editor.move_to(pasted.find('支').unwrap(), true);
+    assert!(editor.command("clearCells"));
+    assert!(!editor.text().contains(['8', '束', '9', '支']));
+    assert!(editor.text().contains('纸') && editor.text().contains('笔'));
+    assert!(editor.command("undo"));
+    assert_eq!(editor.text(), pasted);
+    assert!(editor.command("rowAbove"));
+    assert_eq!(editor.text().lines().count(), 5);
+}
+
+#[test]
+fn resizing_is_cancelled_by_escape_blur_and_unrelated_text_edits() {
+    let mut renderer =
+        plinth_render::Renderer::offscreen(640., 480., 1., crate::theme::bg(), None, None).unwrap();
+    let area = Rect::new(20., 30., 490., 330.);
+    let note = "| 甲 | 乙 |\n| ------ | -------- |\n| 1 | 2 |\n\n尾段";
+    let mut editor = edit(note);
+    for mode in ["escape", "blur", "typing"] {
+        renderer.draw(|frame| {
+            editor.paint(frame, area, true);
+        });
+        let mut zones = Vec::new();
+        editor.column_zones(&mut zones);
+        let (x, y) = (zones[0].x + 5., zones[0].y + 10.);
+        editor.click(x, y, false, 1);
+        editor.drag(x + 57., y);
+        assert_eq!(editor.revision(), 0);
+        assert!(editor.column_drag.is_some());
+        match mode {
+            "escape" => press(&mut editor, NamedKey::Escape),
+            "blur" => {
+                renderer.draw(|frame| {
+                    editor.paint(frame, area, false);
+                });
+            }
+            _ => editor.insert("。"),
+        }
+        editor.finish_column_drag();
+        assert_eq!(editor.text().trim_end_matches('。'), note);
+        assert_eq!(editor.revision(), u64::from(mode == "typing"));
+    }
+}
+
+#[test]
+fn explicit_replacement_rejects_invalid_offsets_and_undoes_as_one_operation() {
+    let mut editor = edit("甲[[东");
+    assert!(!editor.replace_range(1..2, "不应写入"));
+    let range = "甲".len()..editor.text().len();
+    editor.preedit("dong");
+    assert!(!editor.replace_range(range.clone(), "不应写入"));
+    editor.preedit("");
+    assert!(editor.replace_range(range, "[[ref|东]]"));
+    assert_eq!(editor.text(), "甲[[ref|东]]");
+    assert_eq!(editor.caret(), editor.text().len());
+    assert!(editor.command("undo"));
+    assert_eq!(editor.text(), "甲[[东");
+    assert!(!editor.can_undo());
+}

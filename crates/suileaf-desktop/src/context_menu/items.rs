@@ -101,6 +101,63 @@ pub(super) fn clipboard(selected: bool, nonempty: bool, copyable: bool) -> Vec<I
     items
 }
 
+fn table_actions(context: crate::editor::TableContext) -> [Item; 3] {
+    let mut groups = [
+        Item::group(
+            "table",
+            "当前表格",
+            vec![
+                Item::new("filter", "筛选与合计", "editor:filterTable")
+                    .shortcut(primary!(shift "F")),
+                Item::new("chevron-up", "按本列升序", "editor:sortAsc"),
+                Item::new("chevron-down", "按本列降序", "editor:sortDesc"),
+                Item::separator(),
+                Item::new("text", "格内换行", "editor:breakCell"),
+                Item::new("close", "清空单元格内容", "editor:clearCells"),
+                Item::separator(),
+                Item::new("trash", "删除整张表格", "editor:deleteTable"),
+            ],
+        ),
+        Item::group(
+            "columns",
+            "行与列",
+            vec![
+                Item::new("plus", "在上方插入行", "editor:rowAbove"),
+                Item::new("plus", "在下方插入行", "editor:row"),
+                Item::new("plus", "在左侧插入列", "editor:columnLeft"),
+                Item::new("plus", "在右侧插入列", "editor:column"),
+                Item::separator(),
+                Item::new("chevron-up", "上移本行", "editor:moveRowUp"),
+                Item::new("chevron-down", "下移本行", "editor:moveRowDown"),
+                Item::new("arrow-left", "左移本列", "editor:moveColumnLeft"),
+                Item::new("arrow-right", "右移本列", "editor:moveColumnRight"),
+                Item::separator(),
+                Item::new("trash", "删除本行", "editor:deleteRow"),
+                Item::new("trash", "删除本列", "editor:deleteColumn"),
+            ],
+        ),
+        Item::group(
+            "sliders",
+            "列宽与对齐",
+            vec![
+                Item::new("chevron-right", "加宽本列", "editor:widenColumn"),
+                Item::new("chevron-left", "缩窄本列", "editor:narrowColumn"),
+                Item::new("refresh", "恢复整表自动列宽", "editor:resetWidths"),
+                Item::separator(),
+                Item::new("arrow-left", "本列左对齐", "editor:alignLeft"),
+                Item::new("text", "本列居中", "editor:alignCenter"),
+                Item::new("arrow-right", "本列右对齐", "editor:alignRight"),
+            ],
+        ),
+    ];
+    for item in groups.iter_mut().flat_map(|group| &mut group.children) {
+        if let Some(name) = item.action.strip_prefix("editor:") {
+            item.disabled = !context.allows(name);
+        }
+    }
+    groups
+}
+
 impl Target {
     pub(super) fn items(self) -> Vec<Item> {
         match self {
@@ -108,7 +165,7 @@ impl Target {
                 selected,
                 nonempty,
                 source,
-                in_table,
+                table,
                 undo,
                 redo,
             } => {
@@ -123,18 +180,8 @@ impl Target {
                         .disabled(!redo),
                     Item::separator(),
                 ]);
-                if in_table {
-                    rows.push(Item::group(
-                        "table",
-                        "当前表格",
-                        vec![
-                            Item::new("plus", "插入行", "editor:row"),
-                            Item::new("columns", "插入列", "editor:column"),
-                            Item::separator(),
-                            Item::new("filter", "筛选表格", "editor:filterTable")
-                                .shortcut(primary!(shift "F")),
-                        ],
-                    ));
+                if let Some(context) = table {
+                    rows.extend(table_actions(context));
                 }
                 rows.extend([
                     Item::group(
@@ -179,6 +226,14 @@ impl Target {
                 ]);
                 rows
             }
+            Target::TableCard { stamp } => vec![
+                Item::new("table", "打开数据表", format!("editor:openCard:{stamp}")),
+                Item::new(
+                    "close",
+                    "仅移除此处引用",
+                    format!("editor:unlinkCard:{stamp}"),
+                ),
+            ],
             Target::Note {
                 saved,
                 protected,
@@ -199,9 +254,11 @@ impl Target {
                         Item::separator(),
                         Item::new("outline", "文章大纲", "outline"),
                         Item::new("clip", "本篇附件", "attachments"),
-                        Item::new("link", "引用本篇的笔记", "backlinks"),
-                        Item::new("history", "历史版本", "history"),
                     ]);
+                    if !protected {
+                        rows.push(Item::new("link", "双向链接", "backlinks"));
+                    }
+                    rows.push(Item::new("history", "历史版本", "history"));
                 }
                 rows.push(Item::separator());
                 rows.push(Item::new(

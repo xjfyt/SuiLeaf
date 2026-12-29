@@ -16,9 +16,12 @@ pub(crate) enum Target {
         selected: bool,
         nonempty: bool,
         source: bool,
-        in_table: bool,
+        table: Option<crate::editor::TableContext>,
         undo: bool,
         redo: bool,
+    },
+    TableCard {
+        stamp: String,
     },
     Note {
         saved: bool,

@@ -156,6 +156,8 @@ impl Rich {
             return false;
         }
         self.hits.clear();
+        self.tables.clear();
+        self.hovered = None;
         true
     }
 
@@ -169,7 +171,8 @@ impl Rich {
         } else if content_y < 0.0 {
             0
         } else {
-            let source = laid.source_at(self.area.y, self.scroll, x, y).unwrap_or(0);
+            let direct = laid.source_at(self.area.y, self.scroll, x, y);
+            let source = self.cell_byte(x, y, direct).or(direct).unwrap_or(0);
             let pos = rope.byte_to_char(source.min(rope.len_bytes()));
             rope.char_to_byte(snap_rope_to_grapheme(rope, pos))
         };

@@ -11,7 +11,12 @@ fn editor(selected: bool, table: bool) -> Vec<Item> {
         selected,
         nonempty: true,
         source: false,
-        in_table: table,
+        table: table.then(|| {
+            let mut editor = crate::editor::Editor::default();
+            editor.load("| 甲 | 乙 |\n|---|---|\n| 1 | 2 |");
+            editor.jump(2);
+            editor.table_context().unwrap()
+        }),
         undo: false,
         redo: false,
     }
@@ -49,6 +54,19 @@ fn selection_and_target_control_what_can_be_executed() {
             .flat_map(|i| &i.children)
             .any(|c| c.action == "editor:filterTable")
     );
+    let enabled = |name: &str| {
+        table
+            .iter()
+            .flat_map(|item| &item.children)
+            .find(|item| item.action == name)
+            .unwrap()
+            .enabled()
+    };
+    assert!(!enabled("editor:deleteRow"));
+    assert!(!enabled("editor:moveColumnLeft"));
+    assert!(enabled("editor:moveColumnRight"));
+    assert!(!enabled("editor:resetWidths"));
+    assert!(enabled("editor:deleteTable"));
     let password = items::clipboard(true, true, false);
     assert!(
         password

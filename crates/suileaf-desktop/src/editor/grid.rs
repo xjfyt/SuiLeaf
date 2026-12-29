@@ -1,7 +1,10 @@
 //! Markdown 管道表的编辑计划。只对解析器识别的表格操作，所有对外坐标均为原文
 //! UTF-8 字节偏移。一个动作返回一次替换，确保撤销同时还原内容和选区。
 
+mod width;
+
 use std::ops::Range;
+pub(super) use width::{DEFAULT_WIDTH, snap, width_edit, widths};
 
 use plinth_core::Selection;
 use plinth_markdown::{
@@ -102,7 +105,9 @@ impl<'a> Grid<'a> {
 
     fn change(&self, command: &str) -> Option<Edit> {
         let op = match command {
+            "rowAbove" => Change::RowAbove,
             "row" => Change::RowBelow,
+            "columnLeft" => Change::ColumnLeft,
             "column" => Change::ColumnRight,
             "deleteRow" => Change::DeleteRow,
             "deleteColumn" => Change::DeleteColumn,
@@ -118,6 +123,14 @@ impl<'a> Grid<'a> {
         // 统一成 LF 后再改行序，防止 CR 跟着原行被挪到末尾。
         let head = self.head - self.raw[..self.head].matches("\r\n").count();
         let (next, at) = cells::change(OPTS, &self.raw.replace("\r\n", "\n"), head, op)?;
+        if matches!(op, Change::ColumnLeft | Change::ColumnRight)
+            && let Some(mut saved) = widths(self.raw)
+        {
+            let (_, col) = cells::cell_at(OPTS, self.raw, self.head)?;
+            let index = col + usize::from(op == Change::ColumnRight);
+            let (next, at) = width::extend(next, at, &mut saved, index)?;
+            return self.replace(next, at);
+        }
         self.replace(next, at)
     }
 
@@ -167,6 +180,11 @@ impl<'a> Grid<'a> {
         // 先批量补齐新行和分隔行的列数，避免对大块 TSV 的每一行重新解析整张表。
         if width > old_columns {
             let mut expanded = Vec::with_capacity(old_rows + 1);
+            let delimiter = if widths(self.raw).is_some() {
+                " ---------------- |"
+            } else {
+                " --- |"
+            };
             for (n, line) in raw.lines().enumerate() {
                 let mut out = line.to_owned();
                 let fields = cells::cells(OPTS, line);
@@ -174,7 +192,7 @@ impl<'a> Grid<'a> {
                     if !line[fields.last()?.segment.end..].starts_with('|') {
                         out.push_str(" |");
                     }
-                    let pad = if n == 1 { " --- |" } else { "  |" };
+                    let pad = if n == 1 { delimiter } else { "  |" };
                     out.push_str(&pad.repeat(width - fields.len()));
                 }
                 expanded.push(out);
@@ -356,6 +374,86 @@ pub(super) fn at_table(source: &str, parsed: &md::Markdown, head: usize, anchor:
     Grid::at(source, parsed, head, anchor).is_some()
 }
 
+/// 菜单只持有几何信息。即使右键点中源码的分隔行，也可删除整表或恢复列宽。
+pub(crate) struct TableContext {
+    cell: Option<(usize, usize)>,
+    data_rows: usize,
+    columns: usize,
+    width: Option<f32>,
+    custom: bool,
+}
+
+impl TableContext {
+    pub(crate) fn allows(&self, command: &str) -> bool {
+        if command == "deleteTable" {
+            return true;
+        }
+        if command == "resetWidths" {
+            return self.custom;
+        }
+        let Some((row, column)) = self.cell else {
+            return false;
+        };
+        match command {
+            "deleteRow" | "rowAbove" => row > 0,
+            "deleteColumn" => self.columns > 1,
+            "moveRowUp" => row > 1,
+            "moveRowDown" => row > 0 && row < self.data_rows,
+            "moveColumnLeft" => column > 0,
+            "moveColumnRight" => column + 1 < self.columns,
+            "sortAsc" | "sortDesc" => self.data_rows > 1,
+            "narrowColumn" => self.width.is_none_or(|w| snap(w - 32.) < w),
+            "widenColumn" => self.width.is_none_or(|w| snap(w + 32.) > w),
+            _ => true,
+        }
+    }
+}
+
+pub(super) fn table_context(
+    source: &str,
+    parsed: &md::Markdown,
+    head: usize,
+    anchor: usize,
+) -> Option<TableContext> {
+    let grid = Grid::at(source, parsed, head, anchor)?;
+    let cell = cells::cell_at(OPTS, grid.raw, grid.head);
+    let sizes = widths(grid.raw);
+    Some(TableContext {
+        cell,
+        data_rows: grid.raw.lines().count().saturating_sub(2),
+        columns: cells::cells(OPTS, grid.raw.lines().nth(1)?).len(),
+        width: cell.and_then(|(_, c)| sizes.as_ref()?.get(c).copied()),
+        custom: sizes.is_some(),
+    })
+}
+
+/// 在原文模式也允许调整列宽。优先用已记录宽度，其次用当前可见排版。
+pub(super) fn menu_width(
+    source: &str,
+    caret: usize,
+    anchor: usize,
+    command: &str,
+    measured: Option<&[f32]>,
+) -> Option<Edit> {
+    let parsed = md::parse_with_options(source, OPTS);
+    let grid = Grid::at(source, &parsed, caret, anchor)?;
+    if command == "resetWidths" {
+        return width_edit(source, grid.start, None, caret, anchor);
+    }
+    let (_, index) = cells::cell_at(OPTS, grid.raw, grid.head)?;
+    let count = cells::cells(OPTS, grid.raw.lines().nth(1)?).len();
+    let mut values = widths(grid.raw)
+        .or_else(|| measured.filter(|w| w.len() == count).map(<[f32]>::to_vec))
+        .unwrap_or_else(|| vec![DEFAULT_WIDTH; count]);
+    let delta = match command {
+        "widenColumn" => 32.,
+        "narrowColumn" => -32.,
+        _ => return None,
+    };
+    *values.get_mut(index)? += delta;
+    width_edit(source, grid.start, Some(&values), caret, anchor)
+}
+
 /// 生成一个普通表格命令。None 表示当前位置不支持此操作，宿主可继续普通编辑。
 pub(super) fn apply(
     source: &str,
@@ -366,12 +464,37 @@ pub(super) fn apply(
 ) -> Option<Edit> {
     let selection = caret.min(anchor)..caret.max(anchor);
     let selected = source.get(selection.clone())?;
-    if command != "table" && !source.contains('|') && !(command == "paste" && paste.contains('\t'))
+    let size = command.strip_prefix("table:");
+    if size.is_none()
+        && command != "table"
+        && !source.contains('|')
+        && !(command == "paste" && paste.contains('\t'))
     {
         return None;
     }
     let parsed = md::parse_with_options(source, OPTS);
     let grid = Grid::at(source, &parsed, caret, anchor);
+    if let Some(size) = size {
+        let (rows, cols) = size.split_once('x')?;
+        let rows = rows.parse::<usize>().ok()?;
+        let cols = cols.parse::<usize>().ok()?;
+        if !(1..=20).contains(&rows) || !(1..=12).contains(&cols) {
+            return None;
+        }
+        let at = match grid {
+            Some(g) => g.start + g.raw.len(),
+            None if selection.is_empty() => selection.start,
+            _ => return None,
+        };
+        let mut table = String::from("|");
+        for col in 1..=cols {
+            table.push_str(&format!(" 第 {col} 列 |"));
+        }
+        table.push_str("\n|");
+        table.push_str(&" --- |".repeat(cols));
+        table.push_str(&format!("\n|{}", "  |".repeat(cols)).repeat(rows));
+        return insert_table(source, at..at, &table, true);
+    }
     if command == "table" {
         if let Some(grid) = grid {
             let end = grid.start + grid.raw.len();
@@ -412,6 +535,25 @@ pub(super) fn apply(
         return insert_table(source, selection, &cells::from_tsv(paste)?, false);
     };
     match command {
+        "clearCells" => {
+            let ((r, c), (last_r, last_c)) = table.selection()?;
+            let (next, at) = cells::clear_cells(OPTS, table.raw, r..=last_r, c..=last_c)?;
+            table.replace(next, at)
+        }
+        "deleteTable" => {
+            let mut end = table.start + table.raw.len();
+            // 只有表格自占一整段时才吸收段末空行，避免粘连前后文。
+            let eol = line_ending(table.raw);
+            if source[end..].starts_with(eol) {
+                end += eol.len();
+                if (table.start == 0 || source[..table.start].ends_with(&eol.repeat(2)))
+                    && source[end..].starts_with(eol)
+                {
+                    end += eol.len();
+                }
+            }
+            Some((table.start..end, String::new(), table.start, table.start))
+        }
         "tab" => table.step(Step::Next),
         "backtab" => table.step(Step::Previous),
         "enter" => table.step(Step::Down),

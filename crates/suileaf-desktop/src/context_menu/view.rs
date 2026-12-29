@@ -126,7 +126,10 @@ impl List {
             }
             let ink = if !item.enabled() {
                 theme::muted().alpha(0.56)
-            } else if item.action == "delete" {
+            } else if matches!(
+                item.action.as_str(),
+                "delete" | "editor:deleteTable" | "editor:deleteRow" | "editor:deleteColumn"
+            ) {
                 theme::red()
             } else if active {
                 theme::accent().readable(theme::tint(), 4.5)

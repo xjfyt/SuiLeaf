@@ -9,6 +9,12 @@ impl Editor {
     /// 仅消费快捷键和编辑导航。返回 false 时由宿主继续投递文本事件。
     pub fn key(&mut self, key: &Key, command: bool, shift: bool, alt: bool) -> bool {
         use NamedKey::*;
+        if self.column_drag.is_some() {
+            self.cancel_column_drag();
+            if matches!(key, Key::Named(Escape)) {
+                return true;
+            }
+        }
         if self.filter.active() {
             return self.filter.key(key);
         }
