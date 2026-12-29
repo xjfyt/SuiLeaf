@@ -61,6 +61,7 @@ final class NoteDraft: ObservableObject {
     private weak var host: SuiModel?
     private var epoch = -1
     private var retired = false
+    private var templateSource: (vaultID: String, id: String, revision: String)?
     private let parentRevision: String?
 
     init(_ object: Object, parentRevision: String? = nil) {
@@ -83,6 +84,21 @@ final class NoteDraft: ObservableObject {
     func attach(_ model: SuiModel) {
         host = model
         epoch = model.sessionEpoch
+    }
+
+    /// A template is a starting point. Opening and leaving a day without typing
+    /// must not save a note, and a late read must never overwrite IME input.
+    func prepareDiary(canApply: () -> Bool) async throws {
+        guard creatingDiary, fields.body.isEmpty, !dirty, !saving, password == nil,
+              templateSource == nil, canApply() else { return }
+        let scope = try WritingScope(self)
+        let template = try await scope.dailyTemplate(for: date)
+        let body = template.string("body")
+        guard !body.isEmpty, !template.string("id").isEmpty, !template.string("rev").isEmpty,
+              creatingDiary, fields.body.isEmpty, !dirty, !saving, password == nil, canApply() else { return }
+        templateSource = (scope.vaultID, template.string("id"), template.string("rev"))
+        saved.body = body
+        fields = saved
     }
 
     func clear() {
@@ -184,6 +200,14 @@ final class NoteDraft: ObservableObject {
             parameters["diaryTree"] = true
             data.removeValue(forKey: "path")
         }
+        if !copy, currentID.isEmpty, let source = templateSource {
+            guard try hostForSession().status.string("vaultId") == source.vaultID else {
+                throw CancellationError()
+            }
+            parameters["vaultId"] = source.vaultID
+            parameters["templateId"] = source.id
+            parameters["templateRev"] = source.revision
+        }
         parameters["data"] = data
         if let password { parameters["password"] = password }
         var updated = try await hostForSession().object(parameters)
@@ -197,6 +221,7 @@ final class NoteDraft: ObservableObject {
         }
         let previousPath = snapshot.path
         if let path = updated["path"] as? String { snapshot.path = path }
+        templateSource = nil
         record = updated
         saved = snapshot
         if snapshot.path != previousPath && fields.path == previousPath { fields.path = snapshot.path }
@@ -308,6 +333,7 @@ final class NoteDraft: ObservableObject {
     }
 
     private func load(_ object: Object) {
+        templateSource = nil
         displayID = UUID()
         record = object
         saved = NoteFields(object)

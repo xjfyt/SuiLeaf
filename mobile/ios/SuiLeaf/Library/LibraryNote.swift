@@ -33,7 +33,7 @@ struct LibraryNote: Identifiable {
             switch block {
             case let .heading(_, text), let .paragraph(text), let .quote(text), let .item(_, _, text),
                  let .code(_, text), let .asset(_, text), let .dataTable(_, text): return text
-            case let .table(header, _, _): return header.joined(separator: " · ")
+            case let .table(header, _, _, _): return header.joined(separator: " · ")
             case .rule: return nil
             }
         }.joined(separator: "\n")

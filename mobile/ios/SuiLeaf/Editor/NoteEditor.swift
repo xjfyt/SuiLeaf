@@ -4,10 +4,12 @@ import UniformTypeIdentifiers
 @MainActor
 struct NoteEditor: View {
     private enum Panel: Identifiable {
-        case details, privacy, ledger, links, tables, calendar, icon
+        case details, privacy, ledger, links, tables, calendar, icon, references, template
         case table(String), attachment(Object), history([Object])
         var id: String {
             switch self {
+            case .references: "references"
+            case .template: "template"
             case .details: "details"
             case .privacy: "privacy"
             case .ledger: "ledger"
@@ -37,6 +39,9 @@ struct NoteEditor: View {
     @State private var explainTableProtection = false
     @FocusState private var naming: Bool
     @State private var startedNaming = false
+    @State private var restoredPosition = false
+    @State private var previewBlock: Int?
+    @State private var restoreBlock: Int?
 
     init(note: Object, parentRevision: String? = nil) {
         _draft = StateObject(wrappedValue: NoteDraft(note, parentRevision: parentRevision))
@@ -108,8 +113,37 @@ struct NoteEditor: View {
             pageID = model.presented?.id
             let editor = draft
             editor.attach(model)
-            model.flush = { [weak editor] in
-                if let editor { try await editor.flush() }
+            let owner = model
+            let page = pageID
+            model.flush = { [weak editor, weak owner] in
+                guard let editor else { return }
+                try await editor.flush()
+                if let owner, owner.presented?.id == page, (try? editor.hostForSession()) === owner {
+                    owner.currentNoteID = editor.id
+                }
+            }
+            let input = tools
+            let block = $previewBlock
+            model.capturePosition = { [weak editor, weak input] in
+                guard let editor, editor.password == nil, !editor.record.flag("locked"),
+                      !editor.record.flag("conflict"), !editor.record.flag("deleted") else { return nil }
+                let view = input?.input
+                return NotePosition(id: editor.id, rev: editor.rev,
+                                    selection: view?.singleSelection ?? NSRange(location: 0, length: 0),
+                                    offset: view?.contentOffset.y ?? 0, preview: editor.preview,
+                                    block: editor.preview ? block.wrappedValue : nil)
+            }
+            restorePosition()
+        }
+        .task(id: pageID) {
+            guard pageID == model.presented?.id, !browsing, draft.creatingDiary else { return }
+            do {
+                try await draft.prepareDiary {
+                    canManageDocument && !tools.hasFocus && !naming && tools.input?.markedTextRange == nil
+                }
+            } catch is CancellationError {
+            } catch {
+                if canManageDocument { draft.alert = error.localizedDescription }
             }
         }
         .onDisappear {
@@ -138,6 +172,25 @@ struct NoteEditor: View {
                   draft.adoptLibraryRecord(latest) else { return }
             passphrase = ""
             if draft.needsPassword { draft.preview = false }
+        }
+    }
+
+    private func restorePosition() {
+        guard !restoredPosition, let position = model.presented?.position, draft.id == position.id,
+              draft.rev == position.rev, !draft.needsPassword else { return }
+        restoredPosition = true
+        draft.preview = position.preview
+        restoreBlock = position.block
+        Task { @MainActor in
+            await Task.yield()
+            guard canManageDocument, draft.id == position.id, draft.rev == position.rev,
+                  !draft.dirty, let input = tools.input, !input.isFirstResponder,
+                  input.text == draft.fields.body,
+                  MarkdownEdit.plan(.insert(""), in: input.text, range: position.selection) != nil else { return }
+            input.selectedRange = position.selection
+            input.layoutIfNeeded()
+            let limit = max(0, input.contentSize.height - input.bounds.height)
+            input.setContentOffset(CGPoint(x: 0, y: min(limit, max(0, position.offset))), animated: false)
         }
     }
 
@@ -338,26 +391,39 @@ struct NoteEditor: View {
                         source: draft.fields.body,
                         tables: model.tables,
                         onAsset: { id in perform { panel = .attachment(try await draft.readAsset(id)) } },
-                        onNote: followLink,
+                        onNote: { followLink($0) },
                         onTable: openTable,
                         loadImage: { id in
                             guard let asset = try? await draft.readAsset(id) else { return nil }
                             return Data(base64Encoded: asset.string("base64"))
+                        },
+                        onReady: {
+                            if let restoreBlock {
+                                previewBlock = restoreBlock
+                                self.restoreBlock = nil
+                            }
                         }
                     )
                     .padding(24)
                 }
+                .scrollPosition(id: $previewBlock, anchor: .top)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !draft.preview {
-                MarkdownBar(
-                    tools: tools,
-                    attach: { picking = true },
-                    addLink: { panel = .links },
-                    addTable: { panel = .tables }
-                ) { componentActions }
+                VStack(spacing: 0) {
+                    if canManageDocument && tools.tableSession == nil {
+                        WikiCompletion(draft: draft, tools: tools, insert: insert)
+                    }
+                    MarkdownBar(
+                        tools: tools,
+                        attach: { picking = true },
+                        addLink: { panel = .links },
+                        addTable: { panel = .tables },
+                        createTable: requestNewTable
+                    ) { componentActions }
+                }
                 .transition(still ? AnyTransition.identity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
@@ -365,11 +431,25 @@ struct NoteEditor: View {
     }
 
     @ToolbarContentBuilder private var controls: some ToolbarContent {
-        ToolbarItem(placement: .topBarLeading) {
+        ToolbarItemGroup(placement: .topBarLeading) {
             Button { browse() } label: {
                 Label("文档库", systemImage: "sidebar.left")
             }
             .disabled(tools.composing || draft.busy)
+            if model.canGoBack {
+                Button("后退", systemImage: "chevron.backward") {
+                    Task { await model.goBack() }
+                }
+                .keyboardShortcut("[")
+                .disabled(tools.composing || draft.busy || browsing || panel != nil)
+            }
+            if model.canGoForward {
+                Button("前进", systemImage: "chevron.forward") {
+                    Task { await model.goForward() }
+                }
+                .keyboardShortcut("]")
+                .disabled(tools.composing || draft.busy || browsing || panel != nil)
+            }
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
             if draft.preview {
@@ -411,6 +491,7 @@ struct NoteEditor: View {
             } label: {
                 Label(draft.preview ? "返回编辑" : "预览", systemImage: draft.preview ? "pencil" : "eye")
             }
+            linkAction
             if !draft.preview {
                 Menu { componentActions } label: { Label("插入", systemImage: "plus.circle") }
             }
@@ -426,6 +507,7 @@ struct NoteEditor: View {
             Section {
                 Button(action: openToday) { Label("今日日记", systemImage: "calendar.badge.plus") }
                 Button { openCatalog(.calendar) } label: { Label("日历", systemImage: "calendar") }
+                Button("日记模板", systemImage: "doc.on.clipboard") { openWritingPanel(.template) }
             }
             Section {
                 Button { panel = .details } label: { Label("笔记信息", systemImage: "info.circle") }
@@ -448,6 +530,21 @@ struct NoteEditor: View {
         } label: {
             Image(systemName: "ellipsis")
         }.accessibilityLabel("更多操作")
+    }
+
+    @ViewBuilder private var linkAction: some View {
+        if draft.password == nil, !draft.record.flag("conflict"), !draft.id.isEmpty || draft.dirty {
+            Button("双向链接", systemImage: "link") { openWritingPanel(.references) }
+        }
+    }
+
+    private func openWritingPanel(_ destination: Panel) {
+        guard canManageDocument else { return }
+        perform {
+            try await draft.flush()
+            _ = try WritingScope(draft)
+            panel = destination
+        }
     }
 
     @ViewBuilder private var documentAppearance: some View {
@@ -476,6 +573,7 @@ struct NoteEditor: View {
             if draft.password == nil, !draft.record.flag("conflict"), !draft.id.isEmpty || draft.dirty {
                 Button("新建子文档", systemImage: "doc.badge.plus", action: newChild)
             }
+            linkAction
             Button("笔记信息", systemImage: "info.circle") { if canManageDocument { panel = .details } }
         }
         .disabled(!canManageDocument)
@@ -493,11 +591,9 @@ struct NoteEditor: View {
 
     @ViewBuilder private var componentActions: some View {
         Section {
-            Button {
-                if draft.password != nil { explainTableProtection = true }
-                else { createTable() }
-            } label: { Label("新建表格", systemImage: "plus.square.on.square") }
-            Button { panel = .tables } label: { Label("已有表格", systemImage: "tablecells") }
+            Button("普通表格", systemImage: "tablecells") { tools.presentTable() }
+            Button("新建数据表", systemImage: "plus.square.on.square", action: requestNewTable)
+            Button("引用数据表", systemImage: "tablecells.badge.ellipsis") { panel = .tables }
             Button { insert(NoteFields.tableEmbed("ledger")) } label: {
                 Label("收支账本", systemImage: "wallet.pass")
             }
@@ -545,6 +641,12 @@ struct NoteEditor: View {
         }
     }
 
+    private func requestNewTable() {
+        guard canManageDocument else { return }
+        if draft.password != nil { explainTableProtection = true }
+        else { createTable() }
+    }
+
     private func createTable() {
         perform {
             try await draft.flush()
@@ -570,6 +672,11 @@ struct NoteEditor: View {
 
     @ViewBuilder private func content(for item: Panel) -> some View {
         switch item {
+        case .references, .template:
+            WritingPanel(mode: item.id == "references" ? .links : .template, draft: draft) { id, revision in
+                panel = nil
+                followLink(id, revision: revision)
+            }
         case .icon:
             NoteIconPicker(current: draft.fields.icon) { icon in
                 guard model.presented?.id == pageID, !model.locking, !model.sealedFailure,
@@ -633,10 +740,9 @@ struct NoteEditor: View {
         }
     }
 
-    private func followLink(_ destination: String) {
+    private func followLink(_ destination: String, revision: String? = nil) {
         perform {
             try await draft.flush()
-            await model.refresh()
             let target: String
             if destination.hasPrefix("block:") {
                 let block = String(destination.dropFirst(6))
@@ -647,14 +753,7 @@ struct NoteEditor: View {
             } else {
                 target = destination
             }
-            let candidates = model.notes.filter { note in
-                note.string("id") == target || note.string("title") == target
-            }
-            let match = candidates.first { $0.string("id") == target }
-                ?? (candidates.count == 1 ? candidates.first : nil)
-            guard let match else { throw EditorFailure("找不到唯一的目标笔记。") }
-            _ = try draft.hostForSession()
-            model.openNote(match)
+            try await WritingScope(draft).open(target, revision: revision)
         }
     }
 

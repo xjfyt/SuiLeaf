@@ -1,10 +1,21 @@
 import SwiftUI
 
+/// Session-only history. Never retain titles, contents or credentials here.
+struct NotePosition: Equatable {
+    let id: String
+    let rev: String
+    let selection: NSRange
+    let offset: CGFloat
+    let preview: Bool
+    var block: Int? = nil
+}
+
 struct OpenPage: Identifiable {
     let id = UUID()
     let note: Object
     // New children carry the clicked parent's revision outside the document.
     let parentRevision: String?
+    let position: NotePosition?
 }
 
 @MainActor
@@ -35,6 +46,12 @@ final class SuiModel: ObservableObject {
     @Published var message: String?
     @Published var recoveryCode: String?
     var flush: (() async throws -> Void)?
+    var capturePosition: (() -> NotePosition?)?
+    private enum Direction { case back, forward }
+    private var previous: [NotePosition] = []
+    private var next: [NotePosition] = []
+    var canGoBack: Bool { !previous.isEmpty }
+    var canGoForward: Bool { !next.isEmpty }
     private let bridge: SuiTransport
     private var permit = SessionPermit()
     private var refreshID = 0
@@ -248,7 +265,8 @@ final class SuiModel: ObservableObject {
             throw error
         }
         try ticket.check()
-        if ["save","delete","restore","protect","csvImport","import","resolve","createNotebook","renameNotebook","setNotebookIcon"].contains(op) {
+        if ["save","delete","restore","protect","csvImport","import","resolve","createNotebook","renameNotebook",
+            "setNotebookIcon","createDailyLink"].contains(op) {
             mutationSignal &+= 1
         }
         return result
@@ -321,6 +339,12 @@ final class SuiModel: ObservableObject {
             let live = objects.filter { !$0.flag("deleted") }
             notes = live.filter { $0.string("kind") == "note" }
                 .sorted { $0.string("updatedAt") > $1.string("updatedAt") }
+            if canGoBack || canGoForward {
+                let available = Set(notes.lazy.filter { Self.readable($0) }.map { $0.string("id") })
+                previous.removeAll { !available.contains($0.id) }
+                next.removeAll { !available.contains($0.id) }
+                skipCurrent(currentNoteID)
+            }
             notebooks = bookList
             tables = tableList.filter { !$0.flag("deleted") }
             trash = objects.filter { $0.flag("deleted") }
@@ -373,23 +397,93 @@ final class SuiModel: ObservableObject {
     /// Commit the current editor before replacing its view identity. A failed write
     /// must leave the same draft on screen. Never carry decrypted protected data across.
     func switchToNote(_ note: Object, parentRevision: String? = nil) async {
-        guard unlocked, !locking, !sealedFailure, !switching else { return }
+        await navigate(note, parentRevision: parentRevision)
+    }
+
+    func goBack() async {
+        guard let target = previous.last else { return }
+        await navigate(["id":target.id], direction: .back)
+    }
+
+    func goForward() async {
+        guard let target = next.last else { return }
+        await navigate(["id":target.id], direction: .forward)
+    }
+
+    nonisolated private static func readable(_ note: Object) -> Bool {
+        note.string("kind") == "note" && !note.string("id").isEmpty && !note.string("rev").isEmpty
+            && !note.flag("locked") && !note.flag("deleted") && !note.flag("conflict")
+    }
+
+    private func navigate(_ note: Object, parentRevision: String? = nil, direction: Direction? = nil) async {
+        guard unlocked, !locking, !sealedFailure, !switching, !changingAccess else { return }
         let epoch = sessionEpoch
+        let vault = status.string("vaultId")
+        let page = presented?.id
+        var active: Bool {
+            epoch == sessionEpoch && vault == status.string("vaultId") && presented?.id == page
+                && unlocked && !locking && !sealedFailure && !Task.isCancelled
+        }
         switching = true
         defer { switching = false }
         do {
             try await flush?()
-            guard epoch == sessionEpoch, unlocked, !locking, !sealedFailure else { return }
-            select(note, parentRevision: parentRevision)
+            guard active else { return }
+            if let direction {
+                // Check access even when our directory still has a readable, cached page.
+                let id = note.string("id")
+                guard !vault.isEmpty else { throw HostError("未能核对本机笔记库。") }
+                let metadata = try await object(["op":"metadata", "id":id, "vaultId":vault])
+                guard active else { return }
+                guard metadata.string("id") == id, metadata["locked"] is Bool, metadata["deleted"] is Bool
+                else { throw HostError("未能核对笔记状态，请刷新后重试。") }
+                guard Self.readable(metadata) else {
+                    notes.removeAll { $0.string("id") == id }
+                    previous.removeAll { $0.id == id }
+                    next.removeAll { $0.id == id }
+                    skipCurrent(currentNoteID)
+                    await refresh()
+                    throw HostError("这篇笔记已不可访问。")
+                }
+                let rev = metadata.string("rev")
+                let matches: (Object) -> Bool = {
+                    $0.string("id") == id && $0.string("rev") == rev && Self.readable($0)
+                }
+                // Keep the projected notebook path and icon when a save or sync changed the revision.
+                if !notes.contains(where: matches) { await refresh() }
+                guard active else { return }
+                guard (direction == .back ? previous.last : next.last)?.id == id,
+                      notes.contains(where: matches)
+                else { throw HostError("笔记已变更，请重新选择。") }
+            }
+            select(note, parentRevision: parentRevision, direction: direction)
         } catch {
-            guard epoch == sessionEpoch else { return }
+            guard active else { return }
             showLibrary = false
             showSearch = false
             report(error)
         }
     }
 
-    private func select(_ note: Object, parentRevision: String?) {
+    private func leavingPosition() -> NotePosition? {
+        guard !currentNoteID.isEmpty, presented?.note.flag("locked") != true,
+              presented?.note.flag("conflict") != true,
+              !trash.contains(where: { $0.string("id") == currentNoteID }) else { return nil }
+        if let capturePosition {
+            guard let value = capturePosition(), value.id == currentNoteID, !value.rev.isEmpty else { return nil }
+            return value
+        }
+        guard let page = presented, page.note.string("id") == currentNoteID, Self.readable(page.note) else { return nil }
+        return page.position ?? NotePosition(id: currentNoteID, rev: page.note.string("rev"),
+                                             selection: NSRange(location: 0, length: 0), offset: 0, preview: false)
+    }
+
+    private func skipCurrent(_ id: String) {
+        while previous.last?.id == id { previous.removeLast() }
+        while next.last?.id == id { next.removeLast() }
+    }
+
+    private func select(_ note: Object, parentRevision: String?, direction: Direction? = nil) {
         let id = note.string("id")
         let selected: Object
         if let parentRevision {
@@ -413,11 +507,28 @@ final class SuiModel: ObservableObject {
             }
             selected = LibraryNote(current).object
         }
+        // Mutate both stacks only after saving and resolving the target. New navigation forks history.
+        var position: NotePosition?
+        if direction == .back { position = previous.popLast() }
+        if direction == .forward { position = next.popLast() }
+        if currentNoteID != id {
+            if direction == nil { next.removeAll() }
+            if let leaving = leavingPosition() {
+                if direction == .back { next.append(leaving) }
+                else {
+                    previous.append(leaving)
+                    if previous.count > 100 { previous.removeFirst() }
+                }
+            }
+        }
+        skipCurrent(id)
+        if position?.rev != selected.string("rev") { position = nil }
+        capturePosition = nil
         flush = nil
         showLibrary = false
         showSearch = false
         currentNoteID = id
-        presented = OpenPage(note: selected, parentRevision: parentRevision)
+        presented = OpenPage(note: selected, parentRevision: parentRevision, position: position)
     }
 
     func report(_ error: Error) {
@@ -426,6 +537,9 @@ final class SuiModel: ObservableObject {
     }
 
     private func closeSession(_ snapshot: Object, restoring: Bool = false) {
+        previous.removeAll()
+        next.removeAll()
+        capturePosition = nil
         presented = nil
         currentNoteID = ""
         showLibrary = false

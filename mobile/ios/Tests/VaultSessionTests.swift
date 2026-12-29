@@ -282,6 +282,7 @@ final class VaultSessionTests: XCTestCase {
         let chain = tree.rows(currentID: child.id, expansion: [:])
         XCTAssertEqual(chain.map(\.depth), [0, 1, 2, 3])
         XCTAssertEqual(chain.last?.note.icon, "🥖")
+        try await checkWritingTools(model)
         let imported = try await model.object([
             "op":"save", "kind":"note", "data":["siyuanId":"local-fixture", "icon":"1f33f", "title":"散记"]
         ])
@@ -297,5 +298,60 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertFalse(model.unlocked)
         XCTAssertFalse(editing.dirty)
         XCTAssertEqual(editing.record.string("icon"), "1f33f")
+    }
+
+    @MainActor
+    private func checkWritingTools(_ model: SuiModel) async throws {
+        let source = NoteDraft([:])
+        source.attach(model)
+        source.fields.title = "每日记录"
+        source.fields.body = "{{date}} · {{weekday}}"
+        try await source.flush()
+        let scope = try WritingScope(source)
+        let previous = try await scope.dailyTemplate()
+        try await scope.changeTemplate(previous: previous, useCurrent: true)
+        let day = NoteDraft(["date":"2028-02-29"])
+        day.attach(model)
+        try await day.prepareDiary { true }
+        XCTAssertEqual(day.fields.body, "2028-02-29 · 星期二")
+        XCTAssertFalse(day.dirty)
+        try await day.flush()
+        XCTAssertTrue(day.id.isEmpty)
+        let candidates = try await WritingScope(day).suggestions(query: "每日记录", today: day.date)
+        let target = try XCTUnwrap(candidates.first)
+        let link = try await WritingScope(day).insertion(for: target)
+        day.fields.body += "\n" + link
+        try await day.flush()
+        let references = try await WritingScope(day).links()
+        XCTAssertEqual(references.items("outgoing").map { $0.string("id") }, [source.id])
+        let backlinks = try await scope.links()
+        XCTAssertEqual(backlinks.items("incoming").map { $0.string("id") }, [day.id])
+        let same = NoteDraft(["date":day.date])
+        same.attach(model)
+        try await same.prepareDiary { true }
+        XCTAssertEqual(same.fields.body, "")
+        let after = try await scope.suggestions(query: "明天", today: day.date)
+        let choice = try XCTUnwrap(after.first)
+        XCTAssertTrue(choice.flag("create"))
+        XCTAssertEqual(choice.string("date"), "2028-03-01")
+        let daily = try await scope.insertion(for: choice)
+        let another = try await scope.insertion(for: choice)
+        XCTAssertEqual(daily, another)
+        let stale = NoteDraft(["date":"2028-03-03"])
+        stale.attach(model)
+        try await stale.prepareDiary { true }
+        stale.fields.body += "\n不丢草稿"
+        let current = try await scope.dailyTemplate()
+        try await scope.changeTemplate(previous: current, useCurrent: false)
+        do { try await stale.flush(); XCTFail("停用模板后，旧草稿不应直接写入") } catch {}
+        XCTAssertTrue(stale.dirty && stale.id.isEmpty && stale.fields.body.contains("不丢草稿"))
+        stale.clear()
+        await model.refresh()
+        model.openNote(source.record)
+        model.openNote(day.record)
+        await model.goBack()
+        XCTAssertEqual(model.presented?.note.string("id"), source.id)
+        await model.goForward()
+        XCTAssertEqual(model.presented?.note.string("id"), day.id)
     }
 }

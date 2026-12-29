@@ -125,6 +125,14 @@ struct QuickSearch: View {
 
     private var field: some View {
         HStack(spacing: 10) {
+            Button { dismiss() } label: {
+                Image(systemName: "xmark").font(.body.weight(.medium))
+                    .foregroundStyle(Color.ink).frame(width: 34, height: 34)
+                    .leafGlassSurface(radius: 17, interactive: true)
+                    .frame(width: 44, height: 44)
+            }
+            .accessibilityLabel("关闭搜索")
+            .keyboardShortcut(.cancelAction)
             Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
             TextField("搜索笔记", text: $text)
                 .font(.title3).focused($focused)
@@ -141,17 +149,9 @@ struct QuickSearch: View {
                         .frame(width: 34, height: 44)
                 }.accessibilityLabel("清空搜索")
             }
-            Button { dismiss() } label: {
-                Image(systemName: "xmark").font(.body.weight(.medium))
-                    .foregroundStyle(Color.ink).frame(width: 34, height: 34)
-                    .leafGlassSurface(radius: 17, interactive: true)
-                    .frame(width: 44, height: 44)
-            }
-            .accessibilityLabel("关闭搜索")
-            .keyboardShortcut(.cancelAction)
         }
         .buttonStyle(LeafPressStyle())
-        .padding(.leading, 20).padding(.trailing, 10).padding(.vertical, 12)
+        .padding(.leading, 10).padding(.trailing, 20).padding(.vertical, 12)
     }
 
     @ViewBuilder private var actions: some View {

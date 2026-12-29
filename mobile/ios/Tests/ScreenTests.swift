@@ -48,6 +48,18 @@ private struct ScreenFixture: SuiTransport {
                 "kind":"note", "id":"second", "rev":"b", "title":"本月阅读清单",
                 "body":"散文和传记各一本。", "path":"阅读", "tags":["清单"]
             ]]
+        case "metadata":
+            guard request.string("id") == note.string("id") else { throw HostError("意外的测试笔记") }
+            return ["id":note.string("id"), "rev":note.string("rev"), "kind":"note",
+                    "locked":false, "deleted":false] as Object
+        case "dailyTemplate":
+            return ["id":"day", "rev":"v2", "title":"日记 · 每日三问", "body":""]
+        case "noteLinks":
+            return [
+                "incoming":[["id":"trip", "rev":"p", "title":"本周散步路线", "path":"旅行/城中漫步", "icon":"🥾"],
+                            ["id":"visits", "rev":"v", "title":"去过的书店", "path":"旅行", "icon":"📚"]],
+                "outgoing":[["id":"second", "rev":"b", "title":"本月阅读清单", "path":"阅读", "icon":"📖"]]
+            ]
         case "quickFind":
             let records = try await send(["op":"overview"], permit: permit) as? [Object] ?? []
             return records.map { $0.filter { $0.key != "body" } }
@@ -93,7 +105,33 @@ final class ScreenTests: XCTestCase {
         await empty.didUnlock()
         var linked = fixture.note
         linked["body"] = fixture.note.string("body") + "\n\n![[table:books]]"
+        let navigation = SuiModel(bridge: fixture)
+        await navigation.didUnlock()
+        navigation.openNote(["id":"year"])
+        navigation.openNote(fixture.note)
+        navigation.openNote(["id":"second"])
+        await navigation.goBack()
+        XCTAssertTrue(navigation.canGoBack && navigation.canGoForward)
+        XCTAssertEqual(navigation.currentNoteID, fixture.note.string("id"))
+        let draft = NoteDraft(fixture.note)
+        draft.attach(model)
+        var text = "| 项目 | 数量 | 备注 |\n| --- | ---: | --- |\n| 咖啡 | 1 | 浅烘 |\n| 诗集 | 2 | 旧书 |"
+        let tools = MarkdownTools()
+        let input = MarkdownInput(source: Binding(get: { text }, set: { text = $0 }), tools: tools, readOnly: false)
+        let coordinator = input.makeCoordinator()
+        let view = UITextView()
+        tools.input = view
+        view.text = text
+        view.delegate = coordinator
+        view.selectedRange = NSRange(location: (text as NSString).range(of: "诗集").location, length: 0)
+        let table = try XCTUnwrap(MarkdownTableSession(view))
+        defer { withExtendedLifetime((view, coordinator)) {} }
         let screens: [(String, AnyView)] = [
+            ("History", AnyView(WritingDesk().environmentObject(navigation))),
+            ("TableEdit", AnyView(MarkdownTablePanel(session: table) { _ in })),
+            ("References", AnyView(WritingPanel(mode: .links, draft: draft) { _, _ in })),
+            ("ReferencesDark", AnyView(WritingPanel(mode: .links, draft: draft) { _, _ in })),
+            ("Template", AnyView(WritingPanel(mode: .template, draft: draft) { _, _ in })),
             ("LocalSettings", AnyView(NavigationStack { SettingsView() }.environmentObject(empty))),
             ("SetPassword", AnyView(NavigationStack {
                 CredentialForm(action: .initialPassword, vaultID: "fixture", epoch: empty.sessionEpoch)
