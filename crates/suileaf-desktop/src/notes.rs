@@ -1,0 +1,263 @@
+//! 本地日记与普通笔记共享的编辑页。窗口切换前同步确认本机已落盘。
+//! 只有保存回执可前移修订基线，任何错误都不会清空当前编辑器。
+mod actions;
+mod assets;
+mod media;
+mod panels;
+mod session;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use crate::{editor::Editor, ui::*};
+use chrono::{Local, NaiveDate};
+use std::time::{Duration, Instant};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use zeroize::Zeroizing;
+
+#[derive(Default, Copy, Clone, Eq, PartialEq)]
+enum Drawer {
+    #[default]
+    None,
+    More,
+    Insert,
+    Details,
+    Format,
+    History,
+    Attachments,
+    Protect,
+    ProtectCopy,
+    Unprotect,
+    Delete,
+    Review,
+    Outline,
+    References,
+    Backlinks,
+    SaveFailed,
+}
+
+#[derive(Default)]
+pub struct Notes {
+    editor: Editor,
+    // 仅打开时保存原始元数据，正文由 Editor 持有。关闭锁定后仅 retained_id 有值。
+    note: Value,
+    // 目录树指定的起始路径本身不构成一次编辑。
+    draft_path: String,
+    editing_title: bool,
+    retained_id: Option<String>,
+    password: Option<Zeroizing<String>>,
+    drawer: Drawer,
+    // 当前面板可见条目，离开抽屉即清理。
+    items: Vec<Value>,
+    reference_options: Vec<Value>,
+    offset: usize,
+    page_size: usize,
+    selected: Option<usize>,
+    saved_revision: u64,
+    last_sync: Value,
+    changed: Option<Instant>,
+    failed: bool,
+    pending: Option<Pending>,
+    body: Rect,
+    dragging: bool,
+    last_click: Option<(Instant, f32, f32, u8)>,
+    preview_bytes: usize,
+    skipped_previews: usize,
+    composing: bool,
+    character_count: usize,
+    last_counted: u64,
+}
+
+fn s<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+
+impl Notes {
+    fn id(&self) -> &str {
+        s(&self.note, "id")
+    }
+    fn rev(&self) -> &str {
+        s(&self.note, "rev")
+    }
+    fn date(&self) -> &str {
+        s(&self.note, "date")
+    }
+    fn locked(&self) -> bool {
+        self.password.is_some()
+    }
+    fn dirty(&self) -> bool {
+        self.changed.is_some() || self.saved_revision != self.editor.revision()
+    }
+    fn querying(&self) -> bool {
+        self.editor.is_filtering() || self.editor.is_searching()
+    }
+}
+
+struct Pending {
+    token: String,
+    id: String,
+    rev: String,
+    protected: bool,
+    vault_id: String,
+    editor_revision: u64,
+    command: Operation,
+}
+enum Operation {
+    CreateProtected,
+    Unlock(Zeroizing<String>),
+    History,
+    Restore,
+    Protect,
+    Unprotect,
+    Delete,
+}
+
+impl Panel for Notes {
+    fn blur(&mut self) {
+        self.dragging = false;
+        self.composing = false;
+        self.editor.preedit("");
+    }
+
+    fn enter(&mut self, ctx: &mut Ctx, route: Route) -> Result<()> {
+        self.open(ctx, route)
+    }
+
+    fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.pending.is_some() {
+            bail!("请等待当前操作结束");
+        }
+        if self.editing_title {
+            self.finish_title(ctx, true)?;
+        }
+        if matches!(self.drawer, Drawer::Protect | Drawer::ProtectCopy)
+            && self.dirty()
+            && !self.locked()
+        {
+            bail!("请先完成加锁，或关闭密码面板并保留普通笔记");
+        }
+        if self.drawer == Drawer::Details && self.details_changed(ctx) {
+            self.apply_details(ctx)?;
+        }
+        self.save(ctx, false)?;
+        ctx.clear_fields();
+        ctx.open_note_id = None;
+        *self = Self::default();
+        Ok(())
+    }
+
+    fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
+        if self.retained_id.is_some() {
+            self.draw_locked(ui, area);
+        } else if self.note.is_object() && self.drawer != Drawer::None {
+            let pointer = ui.surface.pointer.take();
+            self.draw_note(ui, area);
+            ui.surface.pointer = pointer;
+            ui.surface.tooltip = None;
+            self.draw_drawer(ui, area);
+        } else if self.note.is_object() {
+            self.draw_note(ui, area);
+        } else {
+            ui.center(
+                area,
+                "笔记不可用，请从目录重新打开",
+                15.,
+                crate::theme::muted(),
+            );
+        }
+    }
+
+    fn event(&mut self, ctx: &mut Ctx, input: Input) -> Result<()> {
+        if let Input::Done(token, result) = input {
+            return self.finish(ctx, &token, result);
+        }
+        if self.pending.is_some() {
+            return Ok(());
+        }
+        if self.retained_id.is_some() {
+            return match input {
+                Input::Action(id) | Input::Submit(id)
+                    if id == "unlockNote" || id == "notePassword" =>
+                {
+                    self.unlock(ctx)
+                }
+                Input::Action(id) if id == "library" => {
+                    ctx.go(Route::Library);
+                    Ok(())
+                }
+                Input::Action(id) if id == "ledger" => {
+                    ctx.toast("加锁笔记无法关联新账目");
+                    Ok(())
+                }
+                Input::Rename(_) => bail!("请先解锁本篇，再单击标题改名"),
+                _ => Ok(()),
+            };
+        }
+        if !self.note.is_object() {
+            return Ok(());
+        }
+        if self.editing_title {
+            match &input {
+                Input::Key(Key::Named(NamedKey::Escape), _) => {
+                    return self.finish_title(ctx, false);
+                }
+                Input::Key(Key::Character(ch), mods)
+                    if (mods.control_key() || mods.super_key()) && ch.eq_ignore_ascii_case("s") =>
+                {
+                    return self.finish_title(ctx, true);
+                }
+                Input::Submit(id) if id == "noteTitle" => return self.finish_title(ctx, true),
+                Input::Down(..) | Input::Drop(_) | Input::Action(_) => {
+                    self.finish_title(ctx, true)?
+                }
+                Input::Rename(_) => bail!("请先结束当前标题编辑"),
+                _ => return Ok(()),
+            }
+        }
+        let before = self.editor.revision();
+        match input {
+            Input::Action(id) => self.action(ctx, &id)?,
+            Input::Rename(title) => {
+                if self.locked() {
+                    bail!("请单击正文上方的标题修改加锁笔记名称");
+                }
+                if self.drawer != Drawer::None {
+                    bail!("请先关闭当前面板再改名");
+                }
+                self.rename(ctx, &title)?;
+            }
+            Input::Submit(id) => self.submit(ctx, &id)?,
+            Input::Change(id) if id == "refQuery" && self.drawer == Drawer::References => {
+                self.filter_references(ctx.field("refQuery"));
+            }
+            Input::Tick => self.tick(ctx)?,
+            Input::Scroll(x, y, dx, dy) => self.scroll(x, y, dx, dy),
+            Input::Key(key, mods) => self.key(ctx, &key, mods)?,
+            _ if self.drawer != Drawer::None => {}
+            Input::Insert(text) => {
+                self.composing = false;
+                self.editor.insert(&text);
+            }
+            Input::Preedit(text) => {
+                self.composing = !text.is_empty();
+                self.editor.preedit(&text);
+            }
+            Input::Paste(text) => self.editor.paste(&text),
+            Input::Drop(_) if self.querying() => bail!("请先退出查找或表格筛选"),
+            Input::Drop(path) => self.attach_file(ctx, &path)?,
+            Input::Down(x, y, shift) if self.body.contains(x, y) => {
+                self.mouse_down(ctx, x, y, shift)?
+            }
+            Input::Drag(x, y) if self.dragging => self.editor.drag(x, y),
+            Input::Up => self.dragging = false,
+            _ => {}
+        }
+        if before != self.editor.revision() && self.editor.revision() != self.saved_revision {
+            self.changed = Some(Instant::now());
+        }
+        if self.editor.take_table_request() && self.drawer == Drawer::None {
+            self.action(ctx, "insert")?;
+        }
+        Ok(())
+    }
+}
