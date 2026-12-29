@@ -6,6 +6,7 @@ mod quickfind;
 mod records;
 mod sidebar;
 mod transfer;
+mod writing;
 
 use anyhow::{Context, Result, bail, ensure};
 use background::Worker;
@@ -32,6 +33,7 @@ pub struct Service {
     dir: PathBuf,
     vault: Option<Vault>,
     worker: Worker,
+    suggestions: Option<writing::Suggestions>,
 }
 
 impl Service {
@@ -41,6 +43,7 @@ impl Service {
             dir,
             vault: None,
             worker: Worker::default(),
+            suggestions: None,
         }
     }
 
@@ -53,6 +56,10 @@ impl Service {
 
     fn dispatch(&mut self, req: &Value) -> Result<Value> {
         let op = text(req, "op")?;
+        // 补全缓存仅跨连续输入和状态轮询使用。任何锁定、写入或切换先清除它。
+        if !matches!(op, "linkSuggestions" | "status") || self.worker.busy() {
+            self.suggestions = None;
+        }
         self.worker.collect(self.vault.as_mut());
         match op {
             "status" => return self.status(),
@@ -90,6 +97,12 @@ impl Service {
                 sidebar::run(vault, op, req)
             }
             "quickFind" => quickfind::run(vault, req),
+            "linkSuggestions" => writing::suggestions(vault, req, &mut self.suggestions),
+            "dailyTemplate" | "setDailyTemplate" | "createDailyLink" | "noteLinks"
+            | "resolveNoteLink" => writing::run(vault, op, req, self.worker.busy()),
+            "save" if req.get("templateId").is_some() || req.get("templateRev").is_some() => {
+                writing::run(vault, op, req, self.worker.busy())
+            }
             "verifyPassword" => {
                 vault
                     .verify_password(text(req, "password")?)

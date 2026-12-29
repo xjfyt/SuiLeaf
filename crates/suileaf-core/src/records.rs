@@ -15,7 +15,7 @@ pub(super) fn readable(item: &Value) -> bool {
     item["deleted"] != true && item["locked"] != true && item["conflict"] != true
 }
 
-fn day(input: &str) -> Result<NaiveDate> {
+pub(super) fn day(input: &str) -> Result<NaiveDate> {
     let date = NaiveDate::parse_from_str(input, "%Y-%m-%d").context("日期无效")?;
     ensure!(
         date.to_string() == input && input.len() == 10,
@@ -233,6 +233,9 @@ fn check_row(vault: &Vault, data: &mut Value, password: Option<&str>) -> Result<
 }
 
 fn save(vault: &mut Vault, req: &Value) -> Result<Value> {
+    if let Some(expected) = req.get("vaultId") {
+        ensure!(expected == vault.vault_id(), "笔记库已切换，请保留草稿");
+    }
     let kind = text(req, "kind")?;
     let id = req["id"]
         .as_str()

@@ -1,8 +1,8 @@
 # 共享命令与数据合同
 
 > **维护提示** — 变更请求、响应、默认值、权限或错误行为时，与原生宿主和隔离回归同步更新。
-> **最后验证** — 2026-12-29（macOS 共享服务本机访问、多级文档、日记与思源导入合成回归）
-> **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [本机访问](../../crates/suileaf-core/src/admission.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
+> **最后验证** — 2026-12-29（macOS 共享服务本机访问、多级文档、日记模板、双向链接与思源导入合成回归）
+> **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [本机访问](../../crates/suileaf-core/src/admission.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [写作与引用](../../crates/suileaf-core/src/writing/mod.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
 
 ## 一、调用约定
 
@@ -57,7 +57,13 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | metadata | id | 读取最新修订和保护状态，不返回正文 |
 | overview | 无 | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
 | get、getRevision | id、password?，指定版本另传 rev、passwords? | 单个对象。独立锁必须验证单篇密码 |
-| save | kind、data、id?、rev?、password?、parentRev?、diaryTree? | note、row、table 或 asset。新记录可省略 id，缺少 rev 时不会覆盖已存在的对象 |
+| save | kind、data、id?、rev?、password?、parentRev?、diaryTree?、vaultId?、templateId?、templateRev? | note、row、table 或 asset。传入 vaultId 时必须符合当前库。新记录可省略 id，缺少 rev 时不会覆盖已有对象。模板首次保存另见下文 |
+| dailyTemplate | vaultId、date? | 返回本机模板的 id、rev、title、body。仅在提供日期且当天尚无可读日记时填充正文 |
+| setDailyTemplate | vaultId、id、rev、expectedId?、expectedRev? | 设置或清除本机模板。校验用户选择的来源修订，返回新设置的摘要，body 为空 |
+| linkSuggestions | vaultId、query、today、excludeId? | 返回至多 40 个导航候选。today 是宿主本地日期，query 是双左方括号后的文字，最多 1024 个 UTF-8 字节 |
+| createDailyLink | vaultId、date | 用户选中新建日期后才调用。复用唯一可读日记，缺失时新建，多篇时要求重新选择 |
+| resolveNoteLink | vaultId、target | 按稳定标识、唯一标题或路径解析单个可读目标。target 不含外层括号和别名，最多 4096 个 UTF-8 字节。缺失、重名、越界或无权限时拒绝 |
+| noteLinks | vaultId、id、rev | 当前可读笔记的 incoming 与 outgoing 导航记录数组。来源修订已变更时拒绝，重复引用同一目标只列一次 |
 | quickFind | vaultId、query、scope? | 快速搜索可读笔记。query 最多 1024 个 UTF-8 字节，空串返回该范围中最近修改的 80 篇。输入关键词后按标题、位置或标签、正文排序，同级内最近修改优先。scope 为 all、notes（无日期）、journal（有日期）或 favorite，默认 all。返回 id、rev、kind、title、date、path、updatedAt、icon、favorite 和可选内容的短摘 snippet，不返回正文或历史。选择前须重新核对当前库与修订 |
 | search | query、date?、path?、tag? | 可读笔记数组，支持子目录、标签和日期联合筛选 |
 | today | date | entries 同日多篇，anniversaries 往年同月同日。查询不建空文档 |
@@ -89,6 +95,26 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 ```
 
 `diaryTree` 仅用于新日记。首写时不要附带 `rev`、父文档或其他笔记本路径。返回值含已有或新建的月文档标识 `parentId` 和笔记本 `path`。后续自动保存必须更新本地草稿及排队快照，带回 `id` 和 `rev` 并去掉 `diaryTree`。需要续写时先调用 `today` 选择同日笔记，不主动搬迁已有记录。年份和月份本身不附日期，保护边界见[多级文档存储](../04-modules/01-storage.md)。
+
+### 3、从普通笔记生成日记草稿
+
+`setDailyTemplate` 只在本机保存来源笔记标识。用户选择时提供该笔记的最新 `id`、`rev`，同时传入两个 null 才会清除。可用 `expectedId` 和 `expectedRev` 核对打开菜单时的旧选择，空字符串表示当时尚无可用模板。编辑来源笔记后，新草稿使用最新版本。来源已删除、单独加锁、存在冲突或包含关联附件、数据表时暂停套用。来源恢复可读且内容符合要求后可继续使用。
+
+`dailyTemplate` 返回四个字符串。未启用或来源失效时四项均为空。省略日期仅查摘要。提供日期时，服务在同一快照核对来源和当天可读日记，不建文档。模板仅复制 Markdown 正文，包括普通表格与笔记链接，不复制标签、目录、保护设置和记录身份。`{{date}}` 和 `{{weekday}}` 分别替换成所选日期和中文星期，其他文字原样保留。
+
+宿主只在未编辑的新日记里填入非空模板。首次保存时，除正常字段外，须在请求顶层同时带回 `vaultId`、`templateId` 和 `templateRev`。服务重新核对模板身份、可读性和修订，并检查最终日期是否已被占用。来源或日期变化导致校验失败时保留草稿，不要自动去掉校验字段重试。保存成功后只按普通笔记的 `id`、`rev` 继续编辑。更换模板、首次保存模板草稿和创建日期链接均须等待同步结束。
+
+### 4、日期补全和双向链接
+
+```json
+{"op":"linkSuggestions","vaultId":"sample-vault","today":"2025-01-01","query":"上周五","excludeId":"source-note"}
+```
+
+输入时只查询。空词按最近修改排序，其他词匹配标题、路径或日期。支持「昨天」「上周五」「9月25日」和完整年月日。每周从周一开始，省略年份时采用 today 的年份。以上示例优先列出 2024-12-27 的日记。没有可读日记时才出现 `create: true` 的候选。只因排除当前文档而为空时不会建议重复创建。第一次查询读取可见目录，连续输入仅复用本会话同一修订下的导航字段，不缓存正文。
+
+所有导航记录均含 `kind`、`id`、`rev`、`title`、`icon`、`path`、`date`、`create` 和 `markdown`，不含笔记正文。待创建候选的 id、rev 和 markdown 是空字符串。用户明确选择新日期后才调用 `createDailyLink`，新建时套用当时可用的日记模板。选择已有目标则使用 `resolveNoteLink` 按 ID 核对修订。确认编辑会话、来源笔记、选区及输入内容均未变化后，插入返回的 `[[标识|名称]]`。日期词不会在阅读时重新计算。
+
+`noteLinks` 按当前修订正文解析 Wiki 和 Markdown 链接，识别稳定标识、`note://标识`、`suileaf://note/标识`、唯一标题和带可见上级的路径，可附 `.md` 或 `#标题`。只建立文档级引用，不索引图片、附件、表格组件、代码、文档属性或本篇内部锚点。不会打开文件或发起外部请求。独立锁、回收站和冲突记录均不参与导航。合成用例见[日记和链接回归](../../crates/suileaf-core/tests/writing.rs)。
 
 ## 四、表格、文件和同步
 
