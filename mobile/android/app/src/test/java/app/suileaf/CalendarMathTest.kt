@@ -63,8 +63,11 @@ class CalendarMathTest {
         }
     }
 
-    @Test fun tableSearchAcceptsNamesLocationsTagsAndLedgerAliases() {
-        assertTrue(tableMatches("记账", "ledger", "收支流水", "", emptyList()))
+    @Test fun tableSearchAcceptsNamesLocationsAndTagsButOmitsBuiltInLedger() {
+        for (query in listOf("记账", "", "流水", "表格")) {
+            assertFalse(tableMatches(query, "ledger", "收支流水", "", emptyList()))
+        }
+        assertTrue(tableMatches("收支", "custom", "收支流水", "", emptyList()))
         assertFalse(tableMatches("记账", "stock", "库存", "", emptyList()))
         for (keyword in listOf("表格", "inventory", "工作", "五月")) {
             assertTrue(tableMatches(keyword, "stock", "Inventory", "工作/记录", listOf("五月")))

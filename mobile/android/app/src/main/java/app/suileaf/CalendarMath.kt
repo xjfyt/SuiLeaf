@@ -40,9 +40,9 @@ internal fun notebookPath(parent: String, input: String): String? {
 internal fun tableMatches(
     query: String, id: String, title: String, path: String, tags: List<String>
 ): Boolean {
+    if (id == LEDGER) return false
     val keyword = query.trim()
     return keyword.isEmpty() || title.contains(keyword, ignoreCase = true) ||
         path.contains(keyword, ignoreCase = true) || "表格笔记".contains(keyword) ||
-        id == "ledger" && listOf("收支流水", "记账", "账本").any { it.contains(keyword) } ||
         tags.any { it.contains(keyword, ignoreCase = true) }
 }

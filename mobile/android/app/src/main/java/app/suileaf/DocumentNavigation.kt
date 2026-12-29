@@ -5,6 +5,18 @@ import android.view.Gravity
 import android.widget.TextView
 import org.json.JSONObject
 
+/** Re-read the selected record. Never replace the clicked note with a newer or private revision. */
+internal fun MainActivity.openDirectoryNote(item: JSONObject) {
+    val id = item.str("id")
+    val rev = item.str("rev")
+    val vault = vaultId
+    if (!availableNote(item, id, rev) || vault.isBlank()) return toast("此笔记当前不可用")
+    request(json("op" to "get", "id" to id)) { live ->
+        if (authForeground && vaultId == vault && availableNote(live, id, rev)) goEditor(live)
+        else toast("笔记已变更，请刷新目录。")
+    }
+}
+
 internal fun MainActivity.newChild(parent: JSONObject) {
     val id = parent.str("id")
     val rev = parent.str("rev")
@@ -20,7 +32,7 @@ internal fun MainActivity.editDirectoryIcon(item: JSONObject, done: () -> Unit) 
 }
 
 internal fun MainActivity.updateDirectoryNote(
-    item: JSONObject, key: String, value: String, failed: (String) -> Unit, done: () -> Unit
+    item: JSONObject, key: String, value: Any, failed: (String) -> Unit, done: () -> Unit
 ) {
     val id = item.str("id")
     val revision = item.str("rev")

@@ -29,7 +29,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** The last committed value survives a lock occurring in the middle of Pinyin composition. */
-private class JournalInput(host: MainActivity, initial: String, heading: Boolean) : EditText(host) {
+internal class JournalInput(host: MainActivity, initial: String, heading: Boolean) : EditText(host) {
     var changed: () -> Unit = {}
     var committed = initial
         private set
@@ -61,6 +61,15 @@ private class JournalInput(host: MainActivity, initial: String, heading: Boolean
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
             override fun afterTextChanged(s: Editable?) { updateCommitted() }
         })
+    }
+
+    // TextView 在长按选词前会探测普通上下文菜单，不能让鼠标菜单抢走该手势。
+    var selectingByTouch = false
+        private set
+
+    override fun performLongClick(): Boolean {
+        selectingByTouch = true
+        return try { super.performLongClick() } finally { selectingByTouch = false }
     }
 
     fun updateCommitted() {
@@ -222,6 +231,9 @@ internal fun MainActivity.renderEditor(
         pending.removeCallbacks(saveTask)
         flush(done)
     }
+    onFind = {
+        flush { openQuickFind(if (privateNote) "" else base.str("path")) }
+    }
     onRepaint = {
         if (!busy && !heading.composing && !body.composing && canEdit()) {
             flush {
@@ -298,7 +310,7 @@ internal fun MainActivity.renderEditor(
     fun openActions() {
         if (!canEdit()) return
         val choices = mutableListOf("编辑标签", if (favorite) "移出收藏" else "加入收藏",
-            if (privateNote) "更改或解除密码" else "设置单篇密码", "历史版本", "移入回收站", setupLabel)
+            if (privateNote) "更改或解除密码" else "设置单篇密码", "历史版本", "移入回收站", setupLabel, "搜索笔记")
         if (!privateNote && (id != null || serial > 0)) choices.add("新建子文档")
         showDialog(AlertDialog.Builder(this).setTitle("笔记操作").setIcon(lineIcon("note"))
             .setItems(choices.toTypedArray()) { _, index ->
@@ -306,7 +318,8 @@ internal fun MainActivity.renderEditor(
                     0 -> editTags()
                     1 -> { favorite = !favorite; markChanged(); toast(if (favorite) "已加入收藏" else "已移出收藏") }
                     5 -> goSettings()
-                    6 -> flush {
+                    6 -> onFind?.invoke()
+                    7 -> flush {
                         newChild(json("kind" to "note", "id" to id, "rev" to rev))
                     }
                     else -> flush {
@@ -320,15 +333,30 @@ internal fun MainActivity.renderEditor(
             })
     }
 
-    fun insert(prefix: String, suffix: String = "", sample: String = "", block: Boolean = false) {
-        if (!canEdit()) return
-        val patch = markdownEdit(body.text, body.selectionStart, body.selectionEnd, prefix, suffix, sample, block)
+    fun applyPatch(patch: MarkdownEdit) {
         body.requestFocus()
         body.beginBatchEdit()
         try {
             body.text.replace(patch.start, patch.end, patch.replacement)
             body.setSelection(patch.selectionStart, patch.selectionEnd)
         } finally { body.endBatchEdit() }
+    }
+
+    fun insert(prefix: String, block: Boolean = false) {
+        if (!canEdit()) return
+        applyPatch(markdownEdit(body.text, body.selectionStart, body.selectionEnd, prefix, block = block))
+    }
+
+    fun applyFormat(target: EditorTarget, format: EditorFormat) {
+        if (!body.isShown || !body.isEnabled || !canEdit()) return
+        target.edit(body.text, serial, format)?.let(::applyPatch)
+    }
+    installWritingMenus(body, { serial }, ::canEdit, ::applyFormat)
+
+    fun formatHere(format: EditorFormat) {
+        val anchor = body.selectionStart.coerceAtLeast(0)
+        val caret = body.selectionEnd.coerceAtLeast(0)
+        applyFormat(EditorTarget(anchor, caret, serial), format)
     }
 
     fun insertTable(tableId: String) {
@@ -338,20 +366,7 @@ internal fun MainActivity.renderEditor(
         insert(token + separator, block = true)
     }
 
-    val formats = listOf<Pair<String, () -> Unit>>(
-        "标题" to { insert("## ", sample = "小标题", block = true) },
-        "加粗" to { insert("**", "**", "重点") },
-        "斜体" to { insert("*", "*", "文字") },
-        "高亮" to { insert("==", "==", "高亮") },
-        "待办" to { insert("- [ ] ", sample = "事项", block = true) },
-        "列表" to { insert("- ", sample = "内容", block = true) },
-        "引用" to { insert("> ", sample = "引用", block = true) },
-        "Markdown 表格" to { insert("| 项目 | ", " |\n| --- | --- |\n|  |  |\n", "内容", true) },
-        "链接" to { insert("[", "](https://)", "名称") },
-        "代码" to { insert("`", "`", "code") },
-        "代码块" to { insert("```\n", "\n```", "code", true) },
-        "删除线" to { insert("~~", "~~", "删除") },
-    )
+    val formats = EditorFormat.entries.map { command -> command.title to { formatHere(command) } }
     val items = buildList<Pair<String, () -> Unit>> {
         add("选择日记日期" to { showDateComponent() })
         if (!privateNote) {
@@ -396,7 +411,7 @@ internal fun MainActivity.renderEditor(
             attachImage(password, ::suspendEditing) { assetId -> insert("![图片](asset://$assetId)", block = true) }
         }
     })
-    tool(iconButton("table", "插入 Markdown 表格") { formats[7].second() })
+    tool(iconButton("table", "插入 Markdown 表格") { formatHere(EditorFormat.TABLE) })
     divider()
     formats.take(7).forEach { tool(button(it.first, action = it.second)) }
 

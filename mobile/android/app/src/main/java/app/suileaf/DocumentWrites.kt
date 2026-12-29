@@ -78,9 +78,9 @@ internal fun availableNote(note: JSONObject, id: String, rev: String): Boolean =
 
 /** Read the exact live record. Sidebar projections have no body and may have a projected path. */
 internal fun directoryChange(
-    id: String, revision: String, live: JSONObject, key: String, value: String
+    id: String, revision: String, live: JSONObject, key: String, value: Any
 ): JSONObject {
-    require(key == "title" || key == "icon")
+    require((key == "favorite" && value is Boolean) || (key in setOf("title", "icon") && value is String))
     if (!availableNote(live, id, revision)) throw CoreFailure("笔记已变更，请重新打开目录。")
     return json("op" to "save", "kind" to "note", "id" to id, "rev" to revision,
         "data" to noteData(live).put(key, value))
