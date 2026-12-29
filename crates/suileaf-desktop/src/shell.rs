@@ -1,5 +1,6 @@
 //! 跨平台桌面会话。离开页面要先确认草稿安全，且仅由发起请求的页面消费回执。
 mod destination;
+mod drag;
 mod history;
 mod modal;
 mod relocate;
@@ -285,6 +286,7 @@ impl Shell {
         self.privacy = !focused;
         self.ctx.mods = Default::default();
         if !focused {
+            self.cancel_tree_drag();
             self.menu.close();
             self.surface.clear_feedback();
             self.dismiss_picker();
@@ -311,6 +313,7 @@ impl Shell {
     }
 
     pub fn lock(&mut self) {
+        self.cancel_tree_drag();
         self.history = Default::default();
         self.menu.close();
         self.surface.clear_feedback();
@@ -369,6 +372,9 @@ impl Shell {
             return Ok(());
         }
         self.ctx.redraw();
+        if self.tree_drag_input(&event)? {
+            return Ok(());
+        }
         if self.menu.is_open() && !matches!(event, Input::Done(..) | Input::Tick) {
             let Some(action) = self.menu.event(&mut self.ctx, &self.tree, event)? else {
                 return Ok(());

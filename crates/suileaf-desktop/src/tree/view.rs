@@ -30,6 +30,7 @@ impl SidebarTree {
         }
         let open_note_id = ui.ctx.open_note_id.as_deref();
         let changed = self.follow(route, open_note_id);
+        self.scroll_drag(ui.surface);
         self.drawn = true;
         let current = |row: &Row| match (&row.kind, route) {
             (Kind::Table, Route::Table(id)) => &row.id == id,
@@ -68,6 +69,11 @@ impl SidebarTree {
         } else {
             ui.surface.forget_row();
         }
+        // 拖放时只显示落点，不弹出行末的新建、改名和提示框。
+        let pointer = ui.surface.pointer;
+        if self.dragging() {
+            ui.surface.pointer = None;
+        }
         for (line, row) in visible.iter().enumerate() {
             let index = start + line;
             let hit = row_at(r, line);
@@ -92,6 +98,8 @@ impl SidebarTree {
             }
         }
 
+        ui.surface.pointer = pointer;
+        self.paint_drop(ui);
         if len > self.capacity && ui.hover(r) {
             let height = (r.h * self.capacity as f32 / len as f32).max(20.);
             let t = start as f32 / (len - self.capacity) as f32;

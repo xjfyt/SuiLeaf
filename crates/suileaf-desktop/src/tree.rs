@@ -6,6 +6,7 @@ mod menu;
 mod model;
 mod view;
 
+pub(crate) use drag::Release;
 pub(crate) use menu::Place;
 
 use std::collections::HashSet;
@@ -41,6 +42,7 @@ pub struct SidebarTree {
     capacity: usize,
     offset: usize,
     residual: f32,
+    drag: Option<drag::Drag>,
     edit: Option<Edit>,
     route: Option<Route>,
     open_note_id: Option<String>,
@@ -113,6 +115,8 @@ impl SidebarTree {
 
     /// 空白文档与待命名的笔记本只在界面中占一行。离开空稿不会写入数据库。
     fn rebuild(&mut self) -> bool {
+        // 新快照或折叠改变行号，不能把未释放的手势移交给新行。
+        self.drag = None;
         self.rows = self.model.rows(&self.collapsed);
         if self.open_note_id.is_none() {
             self.insert_draft();
@@ -250,6 +254,7 @@ impl SidebarTree {
     }
 
     pub fn cancel(&mut self, ctx: &mut Ctx) {
+        self.drag = None;
         let previous = self.edit.take();
         if previous.as_ref().is_some_and(|edit| edit.create) {
             self.rebuild();

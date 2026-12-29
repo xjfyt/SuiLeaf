@@ -162,6 +162,12 @@ impl View {
             .and_then(|(x, y)| shell.surface.hits.at(x, y));
         let cursor = if shell.ctx.busy() {
             CursorIcon::Progress
+        } else if let Some(allowed) = shell.allowed_drop() {
+            if allowed {
+                CursorIcon::Grabbing
+            } else {
+                CursorIcon::NotAllowed
+            }
         } else if shell.surface.over_divider(shell.surface.pointer) {
             CursorIcon::ColResize
         } else if hit.is_some_and(|id| id.starts_with("$field:")) {
@@ -197,6 +203,21 @@ impl View {
         dragging: &mut bool,
     ) -> Result<()> {
         let scale = self.window.scale_factor();
+        if shell.tree_captured()
+            && (shell.ctx.busy()
+                || matches!(
+                    event,
+                    WindowEvent::MouseInput {
+                        state: ElementState::Pressed,
+                        ..
+                    } | WindowEvent::CursorLeft { .. }
+                        | WindowEvent::Occluded(true)
+                        | WindowEvent::ScaleFactorChanged { .. }
+                        | WindowEvent::Resized(_)
+                ))
+        {
+            shell.cancel_tree_drag();
+        }
         // 即使按下按钮启动了后台任务，也要让材质回弹。
         if matches!(
             event,
@@ -265,7 +286,7 @@ impl View {
             WindowEvent::CursorMoved { position, .. } => {
                 let pos = position.to_logical::<f32>(scale);
                 let previous = shell.surface.pointer.replace((pos.x, pos.y));
-                if *dragging {
+                if *dragging || shell.tree_captured() {
                     shell.activity();
                     shell.dispatch(Input::Drag(pos.x, pos.y))?;
                 } else if shell
@@ -337,10 +358,10 @@ impl View {
                                 *dragging = false;
                                 return Ok(());
                             }
-                            *dragging = shell.press(x, y)?;
+                            *dragging = shell.pointer_press(x, y)?;
                         }
                         ElementState::Released => {
-                            if *dragging {
+                            if *dragging || shell.tree_captured() {
                                 shell.dispatch(Input::Up)?;
                             }
                             *dragging = false;

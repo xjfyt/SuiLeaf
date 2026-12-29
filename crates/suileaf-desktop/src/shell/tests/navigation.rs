@@ -233,3 +233,73 @@ fn history_rechecks_the_vault_before_opening_an_old_destination() -> Result<()> 
     assert_eq!(app.history.buttons(), [false, false]);
     Ok(())
 }
+
+fn start_row(app: &mut Shell, key: &str) -> Result<(f32, f32)> {
+    let at = app.tree.visible_row(key)?;
+    let r = app
+        .surface
+        .hits
+        .rect_of(&format!("tree.open:{at}"))
+        .context("源行不可见")?;
+    let (x, y) = (r.x + 95., r.y + 16.);
+    assert!(!app.pointer_press(x, y)?);
+    assert!(app.tree_captured());
+    Ok((x, y))
+}
+
+#[test]
+fn drag_is_distinct_from_click_and_only_a_valid_release_moves_the_saved_branch() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    for path in ["旅行", "收藏夹"] {
+        app.ctx.call(json!({"op":"createNotebook","path":path}))?;
+    }
+    let source = app.ctx.call(json!({"op":"save","kind":"note",
+        "data":{"path":"旅行","title":"春游","body":"山林"}}))?;
+    let key = format!("note:{}", source["id"].as_str().context("缺少源文档")?);
+    let get = json!({"op":"get","id":source["id"]});
+    app.refresh_tree()?;
+    snapshot(&mut app, "drag-rows")?;
+    let (x, y) = start_row(&mut app, &key)?;
+    app.dispatch(Input::Drag(x + 2., y + 1.))?;
+    assert_eq!(app.allowed_drop(), None);
+    app.dispatch(Input::Up)?;
+    assert_eq!(app.ctx.open_note_id.as_deref(), source["id"].as_str());
+    for action in ["escape", "blur", "release"] {
+        snapshot(&mut app, &format!("drag-{action}"))?;
+        start_row(&mut app, &key)?;
+        let folder = app.tree.visible_row("path:收藏夹")?;
+        let r = app
+            .surface
+            .hits
+            .rect_of(&format!("tree.open:{folder}"))
+            .context("目标本不可见")?;
+        app.dispatch(Input::Drag(r.x + 80., r.y + 16.))?;
+        assert_eq!(app.allowed_drop(), Some(true));
+        match action {
+            "escape" => arrow(&mut app, NamedKey::Escape, ModifiersState::empty())?,
+            "blur" => {
+                app.focus(false);
+                app.focus(true);
+            }
+            _ => {
+                snapshot(&mut app, "drag-inside")?;
+                app.dispatch(Input::Up)?;
+                settle(&mut app)?;
+            }
+        }
+        assert!(!app.tree_captured());
+        let current = app.ctx.call(get.clone())?;
+        assert_eq!(
+            current["path"],
+            if action == "release" {
+                "收藏夹"
+            } else {
+                "旅行"
+            }
+        );
+        assert_eq!(current["body"], "山林");
+    }
+    app.close()
+}
