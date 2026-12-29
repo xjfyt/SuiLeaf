@@ -1,0 +1,102 @@
+# 构建、校验与桌面打包
+
+> **对应代码** — [Rust 工具链](../../rust-toolchain.toml)、[依赖表](../../Cargo.toml)、[打包脚本](../../scripts/package_desktop.py)、[持续集成](../../.github/workflows/ci.yml)
+> **维护提示** — 修改工具链、私有依赖、应用标识、打包清单或工作流权限时更新。
+> **最后验证** — 2026-12-29（Xcode 27.3 编译蓝白分层图标，macOS 读取应用图标并验证临时签名，移动端备用资源与通用 SVG 核对，实机及发行验收另记）
+
+## 一、获取依赖
+
+从项目根目录执行命令。Rust 1.100.1 由 rustup 管理。开发机需要 Git、Python 3.9+、C 编译工具链，以及对本仓和 Folio 的只读访问权限。桌面绘制、排版和 Markdown 组件使用根清单指定的 Folio 修订。Git 通过本机已有的凭据助手读取私有仓，工作区设置了 `git-fetch-with-cli`。不要把访问令牌写进远程地址、配置文件或打包参数。
+
+| 目标 | 额外条件 | 主要入口 |
+| --- | --- | --- |
+| macOS | Xcode 命令行工具与 SDK，使用系统 CommonCrypto | [桌面宿主](../11-hosts/01-desktop/01-overview.md) |
+| Windows | 本机构建使用 Visual Studio C++ 桌面开发组件、MSVC 工具链、Windows SDK、Strawberry Perl。另可在本地 Linux 容器中构建 GNU 版 | [桌面宿主](../11-hosts/01-desktop/01-overview.md) · [Windows 交叉构建](02-windows-cross.md) |
+| Linux | C/C++ 工具链、Perl、pkg-config、fontconfig、Wayland、X11、xkbcommon 与中文字体 | [桌面宿主](../11-hosts/01-desktop/01-overview.md) |
+| iOS | macOS、Xcode 和对应 Apple Rust 目标 | [iOS 宿主](../11-hosts/02-ios/01-overview.md) |
+| Android | JDK、Android SDK、NDK 和对应 Android Rust 目标 | [Android 宿主](../11-hosts/03-android/01-overview.md) |
+
+在 Ubuntu 24.04 环境准备依赖时，可安装以下软件包。
+
+```sh
+sudo apt-get update
+sudo apt-get install -y build-essential pkg-config perl libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-noto-cjk
+```
+
+Git 身份已配置后，预取锁定依赖，后续构建可断网。若依赖修订不可读，检查 Folio 的读取授权与网络。保留锁文件和已审核的版本号。
+
+```sh
+rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+cargo fetch --locked
+cargo build --frozen -p suileaf-desktop --bin suileaf
+```
+
+## 二、统一验证
+
+依赖已预取时执行以下检查。Windows 可用 `python` 替代 `python3`。应用测试仅使用隔离目录、合成笔记和本地测试服务。
+
+```sh
+python3 scripts/check-docs.py --strict
+python3 -B -m unittest discover -s scripts -p 'test_*.py'
+cargo fmt --all -- --check
+cargo test --workspace --frozen
+```
+
+桌面归档单测检查三种目录结构、中文文件名、图标容器、可执行位、校验值、签名失败和重复目标。它使用合成程序和模拟签名。真机需单独验证首次打开、中文输入、字体回退、锁定恢复及关闭后再启动。手机还应按各宿主文档执行 SDK 构建、签名和真机测试。
+
+准备 Linux ARM64 容器验证时，本机 Docker 须通过 Unix 套接字提供 Linux ARM64 引擎。首次联网获取工具镜像和依赖，其余测试与打包在断网容器中执行。可用下面的命令从相邻 Folio 仓库预取锁定修订，构建调试包。
+
+```sh
+SUILEAF_FOLIO=../Folio scripts/linux-container.sh --fetch
+scripts/linux-container.sh --debug
+```
+
+[Linux 容器脚本](../../scripts/linux-container.sh)的 `--vendor-only` 仅准备离线缓存，供[Windows x64 交叉构建](02-windows-cross.md)复用。镜像准备和交叉编译分别使用 `scripts/windows-cross.sh --prepare`、`scripts/windows-cross.sh --debug`。这些命令不验证 Windows 真机运行。
+
+## 三、打包本机桌面应用
+
+在目标操作系统直接运行以下命令。版号取自桌面 crate，目标取自本机 Rust 工具链。默认使用 release 配置，`--debug` 生成开发包。缺少依赖缓存时先预取，或移除 `--offline` 允许 Cargo 拉取锁定依赖。
+
+```sh
+python3 scripts/package_desktop.py --offline
+```
+
+输出在 `dist/SuiLeaf-<版号>-<本机目标>[-debug]/`。每次构建独占一个新目录。若目标已存在，可加 `--out-dir dist/second` 选择新的父目录。归档成功后才生成 `SHA256SUMS.txt`。中断后保留目录排查，不要分发缺少校验文件的包。
+
+| 系统 | 生成物 | 检查重点 |
+| --- | --- | --- |
+| macOS | `SuiLeaf.app` 和 ZIP，包标识 `io.github.xjfyt.suileaf` | `codesign --verify --strict SuiLeaf.app`，解压后复查可执行位。使用临时签名，未做 Developer ID 签名或公证 |
+| Windows | 含 `SuiLeaf.exe` 和独立 ICO 图标的 ZIP | 将整个包解压到测试目录，双击运行。此流程不做 Authenticode 签名 |
+| Linux | 包含 `SuiLeaf/suileaf`、桌面入口和 SVG 图标的 tar.gz | 解压后在 `SuiLeaf` 目录运行 `./suileaf`，分别检查 X11 和 Wayland。验证目标环境的 glibc 和系统库兼容性 |
+
+在输出目录核对校验值。macOS 使用 `shasum -a 256 -c SHA256SUMS.txt`，Linux 使用 `sha256sum -c SHA256SUMS.txt`，Windows 使用 `Get-FileHash -Algorithm SHA256 -Path ./*.zip` 并对照清单。校验和用于发现损坏，仍需核实来源。归档只包含指定可执行文件、图标、系统元数据、中文使用说明和仓库存在的许可说明，不扫描本机配置目录。
+
+独立菜单安装仅针对 Linux。将 `suileaf` 放在桌面会话的可执行路径中，将解压目录内 `share/applications` 和 `share/icons` 的文件按相对路径复制到用户数据目录中。遇到同名文件先核对已有安装。默认数据目录为 `~/.local/share`，若设置了 `XDG_DATA_HOME` 则使用该目录。
+
+## 四、应用图标与回退资源
+
+五端图标共用浅天蓝背景、白色纸页与蓝色叶片。[通用 SVG](../../packaging/assets/suileaf.svg) 使用 `#ABDFFF`、`#FFFFFF` 和 `#247BD4` 作为主色，在 16 像素下保留纸页和叶脉间的留白。通用图仅支持纯色填充与绝对坐标的闭合路径，使用 `M`、`L`、`C`、`Z` 四种指令。
+
+macOS 与 iOS 共用 [SuiLeaf.icon](../../packaging/assets/SuiLeaf.icon)。按从前向后排列的蓝叶、折角、纸页和水纹分别设置玻璃材质，使用同一 1024 点画板。修改后请用 Xcode 的 Icon Composer 查看小尺寸、深色、浅色和着色外观。图标构建流程参考 [Apple Icon Composer 文档](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)。
+
+- macOS 打包时用 Xcode 的 `actool` 生成 `Assets.car`。确认资源名为 `SuiLeaf` 后，才在签名前写入 `CFBundleIconName`。同时将通用 SVG 转为全尺寸 `SuiLeaf.icns`，供旧系统使用。若开发工具不支持分层资源，脚本输出警告，仅使用 ICNS。
+- iOS 通过 Xcode 工程编译分层图标。通用 SVG 更新后执行 `python3 -B mobile/ios/package-icon.py` 重新生成不透明方形备用图。详见 [iOS 图标与构建](../11-hosts/02-ios/01-overview.md)。
+- Android 的[矢量图标](../../mobile/android/app/src/main/res/drawable/ic_suileaf.xml)与通用 SVG 保持相同的 128 点画板、路径顺序及填色。
+- Windows 打包生成 ICO，Linux 直接使用通用 SVG。修改后执行 `python3 -B -m unittest discover -s scripts -p 'test_*desktop*.py'` 核对桌面包、iOS 备用图像素和 Android 矢量路径。
+
+在 macOS 应用包所在目录执行以下核验，检查默认图标名称、兼容文件与资源目录。仅使用 ICNS 回退时，预期名称字段和分层资源目录缺省。
+
+```sh
+plutil -p SuiLeaf.app/Contents/Info.plist
+ls -l SuiLeaf.app/Contents/Resources
+codesign --verify --strict SuiLeaf.app
+```
+
+## 五、持续集成范围
+
+- 推送到主分支、向主分支提交 PR 或手动触发时，检查文档、脚本与 Rust 格式。推送和 PR 还校验提交说明。
+- PR 和非主分支手动任务不读取 Folio 凭据。受信的主分支推送和手动任务使用 `FOLIO_READ_TOKEN`。只授予读取 Folio 仓库内容的最小权限。未配置时任务摘要明确标注跳过编译、测试与打包。
+- 已配置凭据时，主分支默认在 Linux 做工作区测试。手动启用 `package_all` 可在三种桌面系统上分别测试和打包，内部归档保留三天。私有凭据仅在预取步骤提供给对应地址的 Git 请求，编译时离线。
+- 工作流只读代码，禁止自动发布或打标签。内部包、系统签名、公证、真机与升级验收分开记录。移动构建遵循各宿主文档，桌面任务不代表手机构建通过。
+
+工作流的权限和第三方动作固定版本参考 [GitHub Actions 安全使用说明](https://docs.github.com/en/actions/reference/security/secure-use)。
