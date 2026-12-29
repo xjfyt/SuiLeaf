@@ -1,0 +1,20 @@
+[package]
+name = "suileaf-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[dependencies]
+serde_json = "1"
+suileaf-core = { path = "../suileaf-core" }
+zeroize = { version = "1", features = ["std"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21.1"
+cesu8 = "1"
+
+[dev-dependencies]
+tempfile = "3"
