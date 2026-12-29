@@ -6,6 +6,8 @@ mod header;
 mod hierarchy;
 mod keys;
 mod listing;
+mod local;
+pub use local::AccessMode;
 mod merge;
 mod notebook;
 mod protect;
@@ -77,6 +79,7 @@ pub struct Vault {
     master: Key,
     identity: String,
     lease: Arc<File>,
+    local_initial: bool,
 }
 
 impl Vault {
@@ -111,6 +114,15 @@ impl Vault {
     }
 
     fn initialize(dir: &Path, header: Header, master: Key) -> Result<Self> {
+        Self::initialize_mode(dir, header, master, None)
+    }
+
+    fn initialize_mode(
+        dir: &Path,
+        header: Header,
+        master: Key,
+        local: Option<&[u8]>,
+    ) -> Result<Self> {
         let mut builder = fs::DirBuilder::new();
         builder.recursive(true);
         #[cfg(unix)]
@@ -126,6 +138,11 @@ impl Vault {
                 !dir.join(format!("{DB}{suffix}")).try_exists()?,
                 "existing database sidecar"
             );
+        }
+        // The only credential for a fresh local vault must be durable before
+        // the authenticated header is published. Never replace an orphan.
+        if let Some(token) = local {
+            local::create_grant(&dir, token)?;
         }
         header.save(&dir, false)?;
         let mut options = OpenOptions::new();
@@ -154,6 +171,7 @@ impl Vault {
         let mut header = Header::read(&dir)?;
         let master = header.recover(code, new_password)?;
         let vault = Self::connect(dir, lease, master, header.id.clone(), false)?;
+        vault.revoke_before_rotation()?;
         header.save(&vault.dir, true)?;
         Ok(vault)
     }
@@ -166,6 +184,7 @@ impl Vault {
         let tx = self.write()?;
         let mut header = self.current_header()?;
         header.change_password(old, new)?;
+        self.revoke_before_rotation()?;
         header.save(&self.dir, true)?;
         tx.commit()?;
         Ok(())
@@ -186,7 +205,12 @@ impl Vault {
         Ok(header)
     }
 
+    /// Only portable headers can be used for an encrypted backup or a new device.
     pub fn header(&self) -> Result<Vec<u8>> {
+        ensure!(
+            self.has_password(),
+            "set a password before exporting a vault"
+        );
         self.current_header()?.encode()
     }
 
@@ -201,13 +225,15 @@ impl Vault {
 
     pub fn fork(&self) -> Result<Self> {
         let _header = self.current_header()?;
-        Self::connect(
+        let mut fork = Self::connect(
             self.dir.clone(),
             Arc::clone(&self.lease),
             self.master.clone(),
             self.identity.clone(),
             false,
-        )
+        )?;
+        fork.local_initial = self.local_initial;
+        Ok(fork)
     }
 
     fn write(&self) -> Result<Transaction<'_>> {
@@ -258,6 +284,7 @@ impl Vault {
             master,
             identity,
             lease,
+            local_initial: false,
         })
     }
 

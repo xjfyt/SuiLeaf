@@ -124,6 +124,20 @@ impl Header {
         self.replace_master(new, &key)
     }
 
+    /// A default local vault has never issued a recovery code. Rotate both
+    /// envelopes together when it gains its first user-chosen password.
+    pub(crate) fn enroll(
+        &mut self,
+        password: &str,
+        key: &Key,
+    ) -> Result<zeroize::Zeroizing<String>> {
+        self.verify(key)?;
+        let code = keys::recovery_code()?;
+        self.recovery = keys::wrap(&code, &scope(&self.id, "recovery"), key)?;
+        self.replace_master(password, key)?;
+        Ok(code)
+    }
+
     fn replace_master(&mut self, password: &str, key: &Key) -> Result<()> {
         let mut next = self.clone();
         next.master = keys::wrap(password, &scope(&self.id, "master"), key)?;
