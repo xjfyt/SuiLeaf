@@ -1,8 +1,8 @@
 # 共享命令与数据合同
 
 > **维护提示** — 变更请求、响应、默认值、权限或错误行为时，与原生宿主和隔离回归同步更新。
-> **最后验证** — 2026-12-29（共享服务多级文档、日记与思源导入合成回归）
-> **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
+> **最后验证** — 2026-12-29（macOS 共享服务本机访问、多级文档、日记与思源导入合成回归）
+> **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [本机访问](../../crates/suileaf-core/src/admission.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
 
 ## 一、调用约定
 
@@ -14,12 +14,27 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 
 | 操作 | 参数 | 返回与约束 |
 | --- | --- | --- |
-| status | 无 | exists、unlocked、syncing、pending、conflicts、configured、autoSync。解锁后附 vaultId、lastSync 和 syncError |
+| status | 无 | exists、unlocked、syncing、pending、conflicts、configured、autoSync、autoOpen、hasPassword、canRestore 和 vaultId。解锁后附 lastSync 和 syncError |
+| openLocal | 无 | 仅关闭状态且同步已停止时使用。首次在空目录建库并直接打开。已设密码且未授权的库维持关闭。读取返回状态的 unlocked 判断是否成功进入 |
+| verifyLocal | vaultId? | 对已打开的库重新核验本机授权，成功返回状态。适用于隐私遮挡期间保留未保存草稿的会话 |
+| setPassword | newPassword、password?、vaultId? | 新密码至少八个字符。首次设密返回状态和一次性 recoveryCode。已有密码须传原 password，改密后原恢复码有效。设密或改密均关闭直接打开 |
+| allowLocal、requirePassword | password、vaultId? | 验证当前库密码后，分别开启或关闭本机直接打开，返回状态。原密码、恢复码和云端库头不变 |
+| prepareRestore | vaultId? | 用户明确选择恢复时保留默认空白库及其访问文件，成功关闭会话并返回状态。仅当 canRestore 为真且复核通过时执行 |
 | appearance、setAppearance | 写入需 mode 和 accent | 锁定时也可用。返回模式 system、light 或 abyss 与强调色 blue、teal、violet 或 rose。默认 system 和 blue，仅本机有效 |
 | create | password | 仅限新库，密码至少八个字符。返回一次性的显示字段 recoveryCode，妥善保管 |
 | unlock、verifyPassword | password | 解锁返回状态。验证要求已打开库，成功返回空对象 |
 | recover | code、newPassword | 使用库恢复码更换本机主密码并解锁。独立密码不受影响 |
 | lock | 无 | 取消同步，关闭当前会话并返回锁定状态。若仍有网络调用，短时间内拒绝重新打开 |
+
+锁定时，能读取库头便提供 vaultId，否则为 null。它只用于选择本机凭据。autoOpen 和 hasPassword 是进入页面的提示，凭据缺失时按需输入密码处理。宿主只能依据实际解锁或重新验证的成功结果显示内容。自动进入失败时保留原始目录和访问文件，不得自动重建。lock 关闭会话，不会撤销已授权的直接打开。
+
+已打开时，autoOpen 表示本机有直接打开的授权，hasPassword 表示已有可用于换机的密码。两者可同时为真。调用表中接受 vaultId 的命令时应传入当前库标识，服务拒绝标识不符的请求。设置访问方式和准备恢复均须等待后台同步退出。首次返回的 recoveryCode 只交给用户保管，不进入普通状态缓存或日志。
+
+系统身份验证由宿主在设密并关闭直接打开后单独启用。按库标识从系统安全存储取得经用户验证的凭据，再使用 unlock 或 verifyPassword 核验。授权取消、凭据失效或系统不可用时保留密码入口。文档内容和同步设置不能代替身份验证。
+
+默认空白库只有在没有修订记录及本机数据库设置时才可能返回 canRestore。宿主先确认没有未保存草稿，再显式调用 prepareRestore。服务在独占租约下复核条件，将原件保留在私有父目录的独立 `.empty-*` 目录，绝不覆盖已有目标。成功后按正常流程调用 restoreBackup 或 bootstrap。要放弃恢复可用 openLocal 新建空白库。prepareRestore 失败时服务尽可能保留或重新验证原会话，若原库已移走或无法验证，服务维持关闭。宿主须再次读取 status，无法读取时按锁定处理，禁止继续沿用旧页面上的解锁状态。
+
+未设密码时可在本机编辑、导入和明文导出。backup、configure 和 sync 需要先设定密码，避免生成无法在其他设备恢复的数据。相关用例见[访问命令回归](../../crates/suileaf-core/tests/access.rs)和[存储说明](../04-modules/01-storage.md)。
 
 ## 三、版本与记录
 

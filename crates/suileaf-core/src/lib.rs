@@ -1,4 +1,5 @@
 //! 岁笺共享服务。只有受信任的宿主可以发起命令，文档、附件和同步载荷不会被当作命令执行。
+mod admission;
 mod appearance;
 mod background;
 mod records;
@@ -54,6 +55,10 @@ impl Service {
         self.worker.collect(self.vault.as_mut());
         match op {
             "status" => return self.status(),
+            "openLocal" => return self.open_local(),
+            "verifyLocal" | "allowLocal" | "requirePassword" | "setPassword" | "prepareRestore" => {
+                return self.admission(op, req);
+            }
             "appearance" => return Ok(appearance::read(&self.dir)),
             "setAppearance" => return appearance::save(&self.dir, req),
             "lock" => {
@@ -68,7 +73,13 @@ impl Service {
             }
             _ => {}
         }
-        let vault = self.vault.as_mut().context("请先解锁岁笺")?;
+        let vault = self.vault.as_mut().context("请先解锁笔记库")?;
+        if matches!(op, "backup" | "configure" | "sync") {
+            ensure!(
+                vault.has_password(),
+                "请先在设置中设置库密码，确保换机后能恢复数据"
+            );
+        }
         match op {
             "sidebar" | "overview" | "ancestors" | "notebooks" | "createNotebook"
             | "renameNotebook" => {
@@ -179,16 +190,21 @@ impl Service {
 
     fn status(&mut self) -> Result<Value> {
         let Some(vault) = self.vault.as_mut() else {
+            let mode = Vault::locked_mode(&self.dir);
             return Ok(
                 json!({"exists":Vault::exists(&self.dir),"unlocked":false,"syncing":self.worker.busy(),
+                "autoOpen":mode.auto_open,"hasPassword":mode.has_password,"canRestore":false,
+                "vaultId":mode.vault_id,
                 "pending":0,"conflicts":0,"configured":false,"autoSync":false}),
             );
         };
+        let mode = vault.access_mode()?;
         let config = background::settings(vault)?;
         let (pending, conflicts) =
             vault.read_snapshot(|db| Ok((db.pending_count()?, db.conflict_count()?)))?;
         Ok(
             json!({"exists":true,"unlocked":true,"vaultId":vault.vault_id(),
+            "autoOpen":mode.auto_open,"hasPassword":mode.has_password,"canRestore":mode.can_restore,
             "pending":pending,"conflicts":conflicts,"syncing":self.worker.busy(),
             "lastSync":vault.get_local("lastSync")?,"syncError":self.worker.error(),
             "configured":config["endpoint"].is_string(),"autoSync":config["autoSync"]==true}),
