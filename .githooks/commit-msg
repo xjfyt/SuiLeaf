@@ -1,0 +1,14 @@
+#!/bin/sh
+set -eu
+root=$(git rev-parse --show-toplevel)
+checker="$root/scripts/validate-commit-msg.py"
+if command -v py >/dev/null 2>&1 && [ "${OS:-}" = Windows_NT ]; then
+    exec py -3 -B "$checker" "$1"
+fi
+for python in python3 python; do
+    if command -v "$python" >/dev/null 2>&1; then
+        exec "$python" -B "$checker" "$1"
+    fi
+done
+echo '提交说明校验需要 Python 3.9 或更高版本。' >&2
+exit 1
