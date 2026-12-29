@@ -74,51 +74,42 @@ pub(crate) fn backdrop(ui: &mut Ui, r: Rect) {
     );
 }
 
-fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree) {
+fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: [bool; 2]) {
     let apple = cfg!(target_os = "macos");
-    // 原生红绿灯在标题栏左侧，其余空间留给拖窗与两个主要动作。
-    let buttons = Rect::new(r.right() - 91., 8., 78., 36.);
-    ui.glass(buttons, 18.);
-    ui.icon_button(
-        Rect::new(buttons.x + 4., buttons.y + 1., 34., 34.),
-        "$search",
-        "search",
-        if apple {
-            "搜索   ⌘ P"
+    // 红绿灯在标题栏左侧。将返回、前进和常用操作收进同一工具栏，目录从下一行开始。
+    let width = if apple { 28. } else { 36. };
+    let bar = Rect::new(r.right() - 4. * width - 13., 8., 4. * width + 4., 36.);
+    ui.glass(bar, 18.);
+    let slots = [
+        (
+            "$back",
+            "chevron-left",
+            "后退   ⌘ [",
+            "后退   Alt ←",
+            history[0],
+        ),
+        (
+            "$forward",
+            "chevron-right",
+            "前进   ⌘ ]",
+            "前进   Alt →",
+            history[1],
+        ),
+        ("$search", "search", "搜索   ⌘ P", "搜索   Ctrl P", true),
+        ("$new", "write", "新建笔记   ⌘ N", "新建笔记   Ctrl N", true),
+    ];
+    for (i, (id, icon, mac, other, enabled)) in slots.into_iter().enumerate() {
+        let rect = Rect::new(bar.x + 2. + i as f32 * width, bar.y + 1., width, 34.);
+        if enabled {
+            ui.icon_button(rect, id, icon, if apple { mac } else { other });
         } else {
-            "搜索   Ctrl P"
-        },
-    );
-    ui.icon_button(
-        Rect::new(buttons.x + 40., buttons.y + 1., 34., 34.),
-        "$new",
-        "write",
-        if apple {
-            "新建笔记   ⌘ N"
-        } else {
-            "新建笔记   Ctrl N"
-        },
-    );
-    let home = Rect::new(r.x + 9., 49., r.w - 18., 33.);
-    ui.hit(home, "$today");
-    if ui.hover(home) {
-        let level = ui.surface.hover_level();
-        ui.fill(home, theme::tint().alpha(level), 16.5);
-        ui.surface.tooltip = Some((home, "打开今天的日记".into()));
+            let side = width.min(rect.h) * 0.57;
+            let glyph = rect.inset((width - side) * 0.5, (rect.h - side) * 0.5);
+            ui.icon(glyph, icon, theme::muted().alpha(0.45));
+        }
     }
-    ui.icon(
-        Rect::new(home.x + 10., home.y + 7., 19., 19.),
-        "calendar",
-        theme::accent(),
-    );
-    ui.label(
-        Rect::new(home.x + 38., home.y, home.w - 46., home.h),
-        "今天",
-        14.,
-        theme::ink(),
-    );
     let settings = Rect::new(r.x + 9., r.bottom() - 47., r.w - 18., 35.);
-    tree.draw(ui, Rect::new(r.x, 90., r.w, settings.y - 97.), route);
+    tree.draw(ui, Rect::new(r.x, 52., r.w, settings.y - 59.), route);
     ui.hit(settings, "$settings");
     let active = matches!(route, Route::Settings | Route::Conflicts | Route::Trash);
     let ink = if active {
@@ -160,7 +151,7 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree) {
     }
 }
 
-pub fn sidebar(ui: &mut Ui, area: Rect, route: &Route, tree: &mut SidebarTree) {
+pub fn sidebar(ui: &mut Ui, area: Rect, route: &Route, tree: &mut SidebarTree, history: [bool; 2]) {
     let r = sidebar_rect(area);
     backdrop(ui, r);
     if ui.surface.native_sidebar {
@@ -170,10 +161,10 @@ pub fn sidebar(ui: &mut Ui, area: Rect, route: &Route, tree: &mut SidebarTree) {
                 ctx: ui.ctx,
                 surface: ui.surface,
             };
-            inside(&mut inner, r, route, tree);
+            inside(&mut inner, r, route, tree, history);
         });
     } else {
-        inside(ui, r, route, tree);
+        inside(ui, r, route, tree, history);
     }
 }
 

@@ -190,7 +190,7 @@ fn overlay_keeps_background_inert_and_restores_the_editor() -> Result<()> {
             shell.surface.hits.at(55., 80.).map(String::as_str),
             Some("$palette-close")
         );
-        assert!(shell.surface.hits.rect_of(&"$today".to_owned()).is_none());
+        assert!(shell.surface.hits.rect_of(&"$search".to_owned()).is_none());
         assert!(shell.ctx.focused(QUERY));
     }
     shell.ctx.apply_appearance(&json!({"mode":"abyss"}));
@@ -198,7 +198,7 @@ fn overlay_keeps_background_inert_and_restores_the_editor() -> Result<()> {
     theme::configure(&Value::Null);
     shell.press(55., 80.)?;
     draw(&mut shell, "closed")?;
-    assert!(shell.surface.hits.rect_of(&"$today".to_owned()).is_some());
+    assert!(shell.surface.hits.rect_of(&"$search".to_owned()).is_some());
     assert!(shell.ctx.field(QUERY).is_empty());
     Ok(())
 }

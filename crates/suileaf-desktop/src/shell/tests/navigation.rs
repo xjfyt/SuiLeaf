@@ -1,0 +1,165 @@
+//! 历史测试经由实际保存、页面切换与离屏命中路径，所有数据仅写入临时库。
+use super::*;
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+
+fn note(app: &mut Shell, name: &str) -> Result<String> {
+    let doc = app.ctx.call(json!({
+        "op":"save","kind":"note","data":{"title":name,"body":name}
+    }))?;
+    Ok(doc["id"].as_str().context("合成笔记创建失败")?.to_owned())
+}
+
+fn arrow(app: &mut Shell, key: NamedKey, mods: ModifiersState) -> Result<()> {
+    app.dispatch(Input::Key(Key::Named(key), mods))
+}
+
+#[test]
+fn history_tracks_the_saved_id_and_selection_across_search_and_branches() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    snapshot(&mut app, "history-empty")?;
+    for id in ["$today", "$back", "$forward"] {
+        assert!(app.surface.hits.rect_of(&id.to_owned()).is_none());
+    }
+    let b = note(&mut app, "山路")?;
+    let c = note(&mut app, "城市")?;
+    app.dispatch(Input::Insert("春秋".into()))?;
+    arrow(&mut app, NamedKey::ArrowLeft, ModifiersState::SHIFT)?;
+    app.navigate(Route::Search)?;
+    let a = app.ctx.return_note.clone().context("新日记未保存")?;
+    app.navigate(Route::Note(b.clone()))?;
+    assert_eq!(app.history.buttons(), [true, false]);
+    app.navigate(Route::Settings)?;
+    app.travel(Direction::Back)?;
+    assert_eq!(app.route, Route::Settings);
+    app.navigate(Route::Dismiss)?;
+    app.dispatch(Input::Preedit("chi".into()))?;
+    assert!(app.shortcut("[")?);
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&b));
+    app.dispatch(Input::Preedit(String::new()))?;
+
+    // 返回前同一天又有了一篇日记，不能重新按日期选择文档。
+    let date = app.ctx.call(json!({"op":"get","id":a}))?["date"].clone();
+    let another = app.ctx.call(json!({"op":"save","kind":"note",
+        "data":{"title":"另一篇日记","date":date,"body":"同日记录"}}))?;
+    snapshot(&mut app, "history-back")?;
+    click(&mut app, "$back")?;
+    assert_eq!(app.route, Route::Note(a.clone()));
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&a));
+    assert_eq!(app.history.buttons(), [false, true]);
+    // 从另一入口重选同一笔记，选区和前进分支应继续可用。
+    app.navigate(Route::Note(a.clone()))?;
+    assert_eq!(app.history.buttons(), [false, true]);
+    app.dispatch(Input::Insert("夏".into()))?;
+    assert!(app.shortcut("]")?);
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&b));
+    assert_eq!(app.ctx.call(json!({"op":"get","id":a}))?["body"], "春夏");
+    assert_eq!(
+        app.ctx.call(json!({"op":"get","id":another["id"]}))?["body"],
+        "同日记录"
+    );
+    assert!(app.shortcut("[")?);
+    app.navigate(Route::Note(c.clone()))?;
+    app.travel(Direction::Forward)?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&c));
+    assert_eq!(app.history.buttons(), [true, false]);
+    app.lock();
+    assert_eq!(app.route, Route::Lock);
+    assert_eq!(app.history.buttons(), [false, false]);
+    Ok(())
+}
+
+#[test]
+fn history_skips_deleted_and_protected_documents_and_discards_stale_offsets() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    let a = note(&mut app, "原文")?;
+    let b = note(&mut app, "草稿")?;
+    let c = note(&mut app, "摘记")?;
+    let d = note(&mut app, "周记")?;
+    app.navigate(Route::Note(a.clone()))?;
+    arrow(&mut app, NamedKey::ArrowRight, ModifiersState::empty())?;
+    for id in [&b, &c, &d] {
+        app.navigate(Route::Note(id.clone()))?;
+    }
+    for (id, op) in [(&a, "save"), (&b, "delete"), (&c, "protect")] {
+        let meta = app.ctx.call(json!({"op":"metadata","id":id}))?;
+        let mut change = json!({"op":op,"id":id,"rev":meta["rev"]});
+        if op == "save" {
+            change["kind"] = json!("note");
+            change["data"] = json!({"title":"修订","body":"新版本"});
+        } else if op == "protect" {
+            change["newPassword"] = json!(uuid::Uuid::new_v4().to_string());
+        }
+        app.ctx.call(change)?;
+    }
+    app.travel(Direction::Back)?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&a));
+    assert_eq!(app.history.buttons(), [false, true]);
+    app.dispatch(Input::Insert("前".into()))?;
+    snapshot(&mut app, "history-forward")?;
+    click(&mut app, "$forward")?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&d));
+    assert_eq!(
+        app.ctx.call(json!({"op":"get","id":a}))?["body"],
+        "前新版本"
+    );
+    Ok(())
+}
+
+#[test]
+fn history_keeps_the_current_draft_and_destination_on_save_failure() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    let first = note(&mut app, "笔记一")?;
+    let second = note(&mut app, "笔记二")?;
+    app.navigate(Route::Note(first))?;
+    app.navigate(Route::Note(second.clone()))?;
+    app.dispatch(Input::Insert("草稿".into()))?;
+    let current = app.ctx.call(json!({"op":"metadata","id":second}))?;
+    app.ctx.call(
+        json!({"op":"save","kind":"note","id":second,"rev":current["rev"],
+        "data":{"body":"外部修改"}}),
+    )?;
+    assert!(app.travel(Direction::Back).is_err());
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&second));
+    assert_eq!(app.history.buttons(), [true, false]);
+    assert_eq!(
+        app.ctx.call(json!({"op":"get","id":second}))?["body"],
+        "外部修改"
+    );
+    app.lock();
+    assert!(app.guarded.is_some());
+    assert_eq!(app.history.buttons(), [false, false]);
+    Ok(())
+}
+
+#[test]
+fn history_rechecks_the_vault_before_opening_an_old_destination() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    let a = note(&mut app, "春日")?;
+    let b = note(&mut app, "周末")?;
+    app.navigate(Route::Note(a.clone()))?;
+    app.navigate(Route::Note(b.clone()))?;
+    app.ctx.status["vaultId"] = json!("other-test-vault");
+    app.travel(Direction::Back)?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&b));
+    assert_eq!(app.history.buttons(), [false, false]);
+
+    // 即使页面尚未收到锁定通知，服务也可能已经关闭当前会话。
+    app.ctx.refresh(false)?;
+    app.navigate(Route::Note(a))?;
+    app.navigate(Route::Note(b))?;
+    assert_eq!(app.history.buttons(), [true, false]);
+    app.ctx.call(json!({"op":"lock"}))?;
+    assert!(app.travel(Direction::Back).is_err());
+    assert_eq!(app.route, Route::Lock);
+    assert!(app.ctx.open_note_id.is_none());
+    assert_eq!(app.history.buttons(), [false, false]);
+    Ok(())
+}

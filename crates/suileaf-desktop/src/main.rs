@@ -160,6 +160,8 @@ impl View {
             .and_then(|(x, y)| shell.surface.hits.at(x, y));
         let cursor = if shell.ctx.busy() {
             CursorIcon::Progress
+        } else if shell.surface.over_divider(shell.surface.pointer) {
+            CursorIcon::ColResize
         } else if hit.is_some_and(|id| id.starts_with("$field:")) {
             CursorIcon::Text
         } else if hit.is_some_and(|id| {
@@ -268,6 +270,8 @@ impl View {
                     .surface
                     .hits
                     .hover_changed(previous, shell.surface.pointer)
+                    || shell.surface.over_divider(previous)
+                    || shell.surface.over_divider(shell.surface.pointer)
                 {
                     shell.surface.hover_since = Some(std::time::Instant::now());
                     self.cursor(shell);
@@ -284,6 +288,18 @@ impl View {
                     shell.surface.hover_since = None;
                     shell.ctx.redraw();
                 }
+            }
+            WindowEvent::MouseInput {
+                button: button @ (MouseButton::Back | MouseButton::Forward),
+                state: ElementState::Pressed,
+                ..
+            } if !*dragging => {
+                shell.activity();
+                shell.travel(if button == MouseButton::Back {
+                    shell::Direction::Back
+                } else {
+                    shell::Direction::Forward
+                })?;
             }
             WindowEvent::MouseInput {
                 button: MouseButton::Right,
@@ -355,6 +371,15 @@ impl View {
 
 fn key(shell: &mut Shell, event: KeyEvent) -> Result<()> {
     let mods = shell.ctx.mods;
+    // macOS 的 Option + 方向键是系统按词移动光标。该平台用 ⌘[ 与 ⌘] 导航。
+    #[cfg(not(target_os = "macos"))]
+    if mods == winit::keyboard::ModifiersState::ALT {
+        match &event.logical_key {
+            Key::Named(NamedKey::ArrowLeft) => return shell.travel(shell::Direction::Back),
+            Key::Named(NamedKey::ArrowRight) => return shell.travel(shell::Direction::Forward),
+            _ => {}
+        }
+    }
     let command = if cfg!(target_os = "macos") {
         mods.super_key()
     } else {
