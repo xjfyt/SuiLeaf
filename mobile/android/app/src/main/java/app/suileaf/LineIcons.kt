@@ -47,6 +47,8 @@ private fun symbol(name: String) = Path().apply {
     when (name) {
         "back", "left" -> line(15, 5, 8, 12, 15, 19)
         "chevron", "right" -> line(9, 5, 16, 12, 9, 19)
+        "up" -> { line(12, 20, 12, 4); line(5, 11, 12, 4, 19, 11) }
+        "down" -> { line(12, 4, 12, 20); line(5, 13, 12, 20, 19, 13) }
         "plus" -> { line(4, 12, 20, 12); line(12, 4, 12, 20) }
         "close" -> { line(5, 5, 19, 19); line(5, 19, 19, 5) }
         "check" -> line(4, 12, 9, 17, 20, 6)

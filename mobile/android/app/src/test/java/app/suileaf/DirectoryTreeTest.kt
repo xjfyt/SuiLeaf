@@ -7,6 +7,37 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DirectoryTreeTest {
+    @Test fun coreOrderOnlyRearrangesSiblingsAndPreservesOriginalIndices() {
+        val records = listOf(
+            DirectoryRecord("日记", "y25", treeOrder = 1),
+            DirectoryRecord("日记", "d2", "dec", 1),
+            DirectoryRecord("日记", "feb", "y26", 1),
+            DirectoryRecord("日记", "y26", treeOrder = 0),
+            DirectoryRecord("日记", "dec", "y26", 0),
+            DirectoryRecord("日记", "d10", "dec", 0),
+            DirectoryRecord("日记", "jan", "y25", 0)
+        )
+        val tree = DirectoryTree(emptyList(), records)
+        val books = mutableSetOf<String>()
+        val docs = mutableSetOf<String>()
+        tree.reveal("d2", books, docs)
+        assertEquals(setOf("y26", "dec"), docs)
+        val lines = tree.lines(books, docs).filterIsInstance<DirectoryLine.Item>()
+        assertEquals(listOf("y26", "dec", "d10", "d2", "feb", "y25"), lines.map { records[it.index].id })
+        assertEquals(listOf(1, 2, 3, 3, 2, 1), lines.map { it.depth })
+    }
+
+    @Test fun equalAndMissingRanksStayStableWithUnrankedItemsLast() {
+        val tree = DirectoryTree(emptyList(), listOf(
+            DirectoryRecord("", "legacy"),
+            DirectoryRecord("", "a", treeOrder = 0),
+            DirectoryRecord(""),
+            DirectoryRecord("", "b", treeOrder = 0)
+        ))
+        val lines = tree.lines(emptySet(), emptySet()).filterIsInstance<DirectoryLine.Item>()
+        assertEquals(listOf(1, 3, 0, 2), lines.map { it.index })
+    }
+
     @Test fun diaryDateIsANoteUnderEditableYearAndMonth() {
         val tree = DirectoryTree(listOf("日记"), listOf(
             DirectoryRecord("日记", "day1", "month"),
@@ -93,6 +124,8 @@ class DirectoryTreeTest {
         val docs = mutableSetOf<String>()
         tree.reveal(records.last().id, mutableSetOf(), docs)
         assertEquals(depth - 1, docs.size)
+        assertEquals(listOf(depth - 4, depth - 3, depth - 2, depth - 1),
+            tree.noteTrail(DirectoryLine.Item(depth - 1, depth - 1)).map { it.index })
         assertEquals(DirectoryLine.Item(depth - 1, depth - 1), tree.lines(emptySet(), docs).last())
     }
 }

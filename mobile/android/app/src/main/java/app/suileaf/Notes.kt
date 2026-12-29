@@ -36,8 +36,12 @@ private class DirectoryEntry(row: JSONObject) {
             ?.trimStart('#')?.trim()?.take(72)
             ?.takeUnless { it.startsWith("![[table:") || it.contains("asset://") }.orEmpty()
     }
-    val node = if (readable && kind == "note") DirectoryRecord(path, id, row.str("parentId"))
-        else DirectoryRecord(path)
+    val node = if (readable && kind == "note") {
+        DirectoryRecord(path, id, row.str("parentId"), row.optInt("treeOrder", Int.MAX_VALUE))
+    } else DirectoryRecord(path)
+
+    fun target() = if (readable && kind == "note") TreeItem(kind, id, rev, path,
+        directoryTitle(title, date, firstLine).ifBlank { "无标题笔记" }).takeIf { it.valid } else null
 
     fun metadata() = json("id" to id, "kind" to kind, "rev" to rev, "locked" to locked,
         "deleted" to deleted, "conflict" to conflict, "path" to path, "title" to title, "date" to date,
@@ -46,13 +50,22 @@ private class DirectoryEntry(row: JSONObject) {
 
 private class DirectorySnapshot(
     val items: List<DirectoryEntry>, val books: Map<String, NotebookEntry>, val tags: List<String>,
-    val outline: DirectoryTree?
-)
+    val outline: DirectoryTree?, val token: String
+) {
+    fun target(line: DirectoryLine): TreeItem? = when (line) {
+        is DirectoryLine.Item -> items[line.index].target()
+        is DirectoryLine.Folder -> {
+            val book = books[line.path] ?: NotebookEntry.implicit(line.path)
+            TreeItem("notebook", book.id, book.rev, line.path, line.path)
+        }
+    }
+}
 
 private fun MainActivity.directorySnapshot(shelf: Shelf, tag: String): DirectorySnapshot {
     val sidebar = if (shelf != Shelf.TRASH) invokeCore(json("op" to "sidebar")) else null
     val notes = if (sidebar != null) sidebar.optJSONArray("notes").objects() else
-        invokeCore(json("op" to "list", "kind" to "note", "deletedOnly" to true)).optJSONArray("items").objects()
+        invokeCore(json("op" to "list", "deletedOnly" to true)).optJSONArray("items").objects()
+            .filter { it.str("kind") in setOf("note", "notebook", "table") }
     // Older cores included the built-in table even before any row was created.
     val tables = sidebar?.optJSONArray("tables").objects().filterNot { it.str("id") == LEDGER }
     val visible = (notes + tables).filter {
@@ -69,9 +82,11 @@ private fun MainActivity.directorySnapshot(shelf: Shelf, tag: String): Directory
         }
     }.map(::DirectoryEntry)
     val outline = if (shelf == Shelf.ALL && tag.isEmpty()) {
-        DirectoryTree(books.keys.toList(), records.map { it.node })
+        val order = sidebar?.optJSONArray("bookOrder")
+        val paths = if (order == null) emptyList() else List(order.length()) { order.optString(it) }
+        DirectoryTree(books.keys.toList(), records.map { it.node }, paths)
     } else null
-    return DirectorySnapshot(records, books, tags, outline)
+    return DirectorySnapshot(records, books, tags, outline, sidebar?.str("treeToken").orEmpty())
 }
 
 internal fun MainActivity.renderNotes() {
@@ -84,6 +99,7 @@ internal fun MainActivity.renderNotes() {
     var revealNote = selectedNote
     var revealBook: String? = null
     var outline: DirectoryTree? = null
+    var movement: DirectoryMovement? = null
     var books: Map<String, NotebookEntry> = emptyMap()
     var records: List<DirectoryEntry> = emptyList()
     var allTags: List<String> = emptyList()
@@ -111,8 +127,10 @@ internal fun MainActivity.renderNotes() {
     pane.add(search)
     pane.gap(10)
     val controls = row()
+    val undo = column()
     val items = column()
     pane.add(controls)
+    pane.add(undo)
     pane.add(creation)
     pane.gap(6)
     pane.add(items)
@@ -134,6 +152,7 @@ internal fun MainActivity.renderNotes() {
     fun drawItems(toggled: Int = -1) {
         items.removeAllViews()
         val index = outline
+        val actions = movement
         val tree = index != null
         val lines = index?.lines(expanded, documents) ?: records.indices.map { DirectoryLine.Item(it, 0) }
         val focus = if (tree && (revealNote != null || revealBook != null)) {
@@ -217,10 +236,12 @@ internal fun MainActivity.renderNotes() {
                                     editBook(this@apply, current.substringBeforeLast('/', ""), current, book.rev)
                                 })
                                 add(DirectoryAction("lock", "新建加密笔记") { newPrivateNote(current) })
+                                actions?.let { addAll(it.menu(line)) }
                             })
                         }
                         directoryMenu(::menu)
                         icon.directoryMenu(::menu)
+                        actions?.bind(this, icon, line)
                         setOnClickListener {
                             if (!naming.ready()) return@setOnClickListener
                             if (open) {
@@ -254,7 +275,7 @@ internal fun MainActivity.renderNotes() {
                             index?.hasChildren(line.index) == true, id in documents, position == toggled, {
                                 if (!documents.add(id)) documents.remove(id)
                                 drawItems(position)
-                            }, ::changeIcon)
+                            }, ::changeIcon) { target, icon -> actions?.bind(target, icon, line) }
                         if (item.str("kind") == "note") row.directoryMenu {
                             if (version != start || !naming.ready()) return@directoryMenu
                             val favorite = item.optBoolean("favorite")
@@ -273,11 +294,12 @@ internal fun MainActivity.renderNotes() {
                                 DirectoryAction("image", "更换图标", ::changeIcon),
                                 DirectoryAction("star", if (favorite) "移出收藏" else "加入收藏") {
                                     updateDirectoryNote(item, "favorite", !favorite, ::toast, ::reloadCurrent)
-                                },
+                                }
+                            ) + (actions?.menu(line) ?: listOf(
                                 DirectoryAction("trash", "移入回收站") {
                                     trashFromDirectory(item) { if (start == version && naming.ready()) reload() }
                                 }
-                            ))
+                            )))
                         }
                         items.add(row)
                     }
@@ -308,6 +330,8 @@ internal fun MainActivity.renderNotes() {
         if (selected != Shelf.ALL || tag.isNotEmpty()) path = ""
         offset = 0
         outline = null
+        movement = null
+        undo.removeAllViews()
         controls.removeAllViews()
         items.removeAllViews()
         val filtered = selected != Shelf.ALL || tag.isNotEmpty()
@@ -326,6 +350,7 @@ internal fun MainActivity.renderNotes() {
         val waiting = text("读取目录…", 14, Faded)
         items.add(waiting)
         val selectedTag = tag
+        val vault = vaultId
         worker({ directorySnapshot(selected, selectedTag) }, {
             if (version == requestVersion) {
                 waiting.text = it
@@ -333,11 +358,36 @@ internal fun MainActivity.renderNotes() {
                 items.add(button("重试") { reload() })
             }
         }) { data ->
-            if (version != requestVersion) return@worker
+            if (version != requestVersion || vaultId != vault) return@worker
             books = data.books
             if (selected != Shelf.TRASH) allTags = data.tags
             records = data.items
             outline = data.outline
+            if (data.outline != null && data.token.isNotBlank()) {
+                movement = DirectoryMovement(this, data.outline, data.token, naming, data::target,
+                    { version == requestVersion }) { focus, next, batch ->
+                    if (focus?.book == true && next != null) {
+                        if (next != focus.path) {
+                            val nested = expanded.filter { withinPath(it, focus.path) }
+                            expanded.removeAll(nested.toSet())
+                            nested.forEach { expanded.add(next + it.removePrefix(focus.path)) }
+                            if (withinPath(path, focus.path)) path = next + path.removePrefix(focus.path)
+                        }
+                        expandPath(next.substringBeforeLast('/', ""), expanded)
+                        revealBook = next
+                    } else if (focus != null) {
+                        revealNote = focus.id
+                    } else if (next != null) {
+                        expanded.removeAll { withinPath(it, next) }
+                        if (withinPath(path, next)) path = next.substringBeforeLast('/', "")
+                    }
+                    reload()
+                    if (batch != null) {
+                        undo.add(button("已移入回收站 ${batch.length()} 项 · 撤销") { movement?.undo(batch) })
+                        undo.post { undo.requestRectangleOnScreen(Rect(0, 0, undo.width, undo.height)) }
+                    }
+                }
+            }
             revealNote?.let { id -> data.outline?.reveal(id, expanded, documents)?.let { path = it } }
             drawItems()
         }
@@ -437,7 +487,8 @@ private fun MainActivity.directoryIcon(
 
 private fun MainActivity.directoryEntry(
     item: JSONObject, naming: DirectoryNames, indent: Int, tree: Boolean, selected: Boolean, hasChildren: Boolean,
-    expanded: Boolean, toggled: Boolean, toggle: () -> Unit, changeIcon: () -> Unit
+    expanded: Boolean, toggled: Boolean, toggle: () -> Unit, changeIcon: () -> Unit,
+    bindMovement: (View, View) -> Unit
 ): LinearLayout {
     val table = item.str("kind") == "table"
     val date = item.str("date")
@@ -469,6 +520,7 @@ private fun MainActivity.directoryEntry(
             iconView.background = null
         } else {
             iconView.directoryMenu { performLongClick() }
+            bindMovement(this, iconView)
         }
         addView(iconView, dp(40), dp(44))
         add(column().apply {

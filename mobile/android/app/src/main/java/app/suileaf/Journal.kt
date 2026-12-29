@@ -57,7 +57,7 @@ internal fun MainActivity.noteCard(note: JSONObject): LinearLayout {
     val deleted = note.optBoolean("deleted")
     val readable = !isPrivate && !deleted && !note.optBoolean("conflict")
     val label = when {
-        deleted -> "已删除 · " + note.str("id").takeLast(8)
+        deleted -> "已删除${trashKind(note)} · " + note.str("id").takeLast(8)
         isPrivate -> "独立加密笔记 · " + note.str("id").takeLast(8)
         !readable -> "待核对的笔记"
         else -> note.str("title").ifBlank { note.str("date").ifBlank { "无标题笔记" } }
@@ -114,14 +114,24 @@ internal fun MainActivity.noteCard(note: JSONObject): LinearLayout {
     return item
 }
 
+private fun trashKind(note: JSONObject) = when (note.str("kind")) {
+    "notebook" -> "笔记本"
+    "table" -> "表格"
+    else -> "笔记"
+}
+
 private fun MainActivity.restoreNote(note: JSONObject) {
+    val vault = vaultId
+    val current = activeCheck()
     fun recover(password: String?) {
+        if (!current() || !authForeground || vault.isBlank() || vault != vaultId) return
         request(json("op" to "restore", "id" to note.str("id"), "rev" to note.str("rev"), "password" to password)) {
-            toast("已恢复笔记")
-            goEditor(it, password)
+            if (vaultId != vault || !authForeground || it.str("id") != note.str("id")) return@request
+            toast("已恢复${trashKind(note)}")
+            if (it.str("kind") == "note") goEditor(it, password) else openDirectory()
         }
     }
-    showDialog(AlertDialog.Builder(this).setTitle("恢复这篇笔记？")
+    showDialog(AlertDialog.Builder(this).setTitle("恢复${trashKind(note)}？")
         .setMessage("恢复至删除前的版本，仍会保留历史。")
         .setNegativeButton("取消", null).setPositiveButton("恢复") { _, _ ->
             if (note.optBoolean("locked")) promptPassword("输入单篇密码", ::recover)

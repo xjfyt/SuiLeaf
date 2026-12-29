@@ -9,9 +9,11 @@ import android.widget.LinearLayout
 /** Change a name where it was tapped. The original view stays intact until an acknowledged write. */
 internal class DirectoryNames(private val activity: MainActivity, private val creation: LinearLayout) {
     private var editor: View? = null
+    var arranging = false
 
     /** The name field belongs to the current row. Finish it before replacing that row. */
     fun ready(): Boolean {
+        if (arranging) return false
         val current = editor ?: return true
         current.requestFocus()
         activity.toast("请先保存或取消当前名称")
