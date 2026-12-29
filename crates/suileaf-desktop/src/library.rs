@@ -29,7 +29,6 @@ enum Order {
 pub struct Library {
     calendar: Calendar,
     on_calendar: bool,
-    searching: bool,
     request: Option<String>,
     last_sync: Value,
     vault_id: Value,
@@ -314,10 +313,6 @@ impl Library {
 impl Panel for Library {
     fn enter(&mut self, ctx: &mut Ctx, route: Route) -> Result<()> {
         self.on_calendar = route == Route::Calendar;
-        self.searching = route == Route::Search;
-        if self.searching {
-            ctx.focus(QUERY);
-        }
         self.fetch(ctx, String::new())
     }
 

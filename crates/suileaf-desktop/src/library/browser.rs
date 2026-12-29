@@ -36,7 +36,7 @@ impl Library {
     }
 
     fn toolbar(&self, ui: &mut Ui<'_, '_>, r: Rect) {
-        let title = if self.searching { "搜索" } else { "笔记" };
+        let title = "笔记";
         ui.bold(Rect::new(r.x, r.y, 70., r.h), title, 29., theme::ink());
         let create = Rect::new(r.right() - 108., r.y + 7., 108., 38.);
         ui.primary(create, "notes.create", "＋ 新建笔记");
@@ -56,7 +56,7 @@ impl Library {
         );
 
         // 工具栏内仍使用宿主的单行输入、选区、候选字和光标定位逻辑。
-        let limit = if self.searching { 640. } else { 408. };
+        let limit = 408.;
         let width = (r.w - 322.).min(limit);
         let search = Rect::new(tools.x - 12. - width, tools.y, width, 44.);
         ui.glass(search, 22.);

@@ -28,6 +28,26 @@ impl Field {
         self.cursor.min(self.anchor)..self.cursor.max(self.anchor)
     }
 
+    fn position(&self, x: f32) -> usize {
+        self.stops
+            .windows(2)
+            .find(|pair| x < (pair[0].1 + pair[1].1) * 0.5)
+            .map_or(self.text.len(), |pair| pair[0].0)
+    }
+
+    fn selected_at(&self, x: f32) -> bool {
+        let range = self.range();
+        let stop = |pos| {
+            self.stops
+                .binary_search_by_key(&pos, |s| s.0)
+                .ok()
+                .map(|i| self.stops[i].1)
+        };
+        !range.is_empty()
+            && stop(range.start).is_some_and(|left| x >= left)
+            && stop(range.end).is_some_and(|right| x <= right)
+    }
+
     fn jump(&mut self, pos: usize, extend: bool) {
         self.cursor = pos;
         if !extend {
@@ -226,12 +246,29 @@ impl Form {
         let Some(f) = self.fields.get_mut(id) else {
             return;
         };
-        let position = f
-            .stops
-            .windows(2)
-            .find(|pair| x < (pair[0].1 + pair[1].1) * 0.5)
-            .map_or(f.text.len(), |pair| pair[0].0);
-        f.jump(position, extend);
+        f.jump(f.position(x), extend);
+    }
+
+    pub fn composing(&self) -> bool {
+        !self.preedit.is_empty()
+    }
+
+    /// 右键只根据实际选区和字段权限生成菜单，不读取剪贴板或提交候选字。
+    pub(crate) fn context(&mut self, id: &str, x: f32) -> Option<(bool, bool, bool)> {
+        if self.composing() || id.is_empty() || !x.is_finite() {
+            return None;
+        }
+        let focused = self.focused(id);
+        let f = self.fields.get_mut(id)?;
+        if f.stops.is_empty() {
+            return None;
+        }
+        if !focused || !f.selected_at(x) {
+            f.jump(f.position(x), false);
+        }
+        let state = (!f.range().is_empty(), !f.text.is_empty(), f.copyable);
+        self.focus(id);
+        Some(state)
     }
 
     pub fn clear_fields(&mut self) {
@@ -271,6 +308,10 @@ pub fn handle(ctx: &mut Ctx, input: Input) -> Result<Option<Input>> {
             };
             match &key {
                 Key::Named(NamedKey::Enter) => return Ok(Some(Input::Submit(id))),
+                // 查询框的上下键控制结果行，左右键仍在文字中移动。组词时由上方的输入法分支接管。
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if id == "palette.query" => {
+                    return Ok(Some(Input::Key(key, mods)));
+                }
                 Key::Named(NamedKey::Backspace) => field.erase(true, mods)?,
                 Key::Named(NamedKey::Delete) => field.erase(false, mods)?,
                 Key::Named(
@@ -377,7 +418,13 @@ impl Geometry {
             clip.w -= 22.;
         }
         Self {
-            font: if large || title { 28. } else { 14. },
+            font: if large || title {
+                28.
+            } else if id == "palette.query" {
+                18.
+            } else {
+                14.
+            },
             clip,
             radius: (r.h * 0.43).min(24.).min(r.w * 0.5),
             lock,
@@ -524,7 +571,7 @@ fn paint_field(ui: &mut Ui<'_, '_>, r: Rect, id: &str, hint: &str, display: Disp
     } = Geometry::new(r, id, secret);
     ui.hit(r, &format!("$field:{id}"));
     // 搜索栏与文档标题直接在各自的页面上编辑。
-    if !matches!(id, "library.query" | "noteTitle") || secret {
+    if !matches!(id, "library.query" | "palette.query" | "noteTitle") || secret {
         surface(ui, r, radius, focused, secret);
     }
     if lock && matches!(display, Display::Secret) {
@@ -666,6 +713,32 @@ fn paint_field(ui: &mut Ui<'_, '_>, r: Rect, id: &str, hint: &str, display: Disp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_respects_selected_graphemes_and_secret_fields() {
+        let mut form = Form::default();
+        form.set("title", "甲👩‍🚀乙");
+        form.focus("title");
+        let f = form.fields.get_mut("title").unwrap();
+        f.copyable = true;
+        let end = "甲👩‍🚀".len();
+        f.stops = vec![(0, 8.), (3, 24.), (end, 48.), (end + 3, 64.)];
+        f.anchor = 3;
+        f.cursor = end;
+        assert_eq!(form.context("title", 47.), Some((true, true, true)));
+        let f = &form.fields["title"];
+        assert_eq!(&f.text[f.range()], "👩‍🚀");
+        assert_eq!(form.context("title", 55.), Some((false, true, true)));
+        assert_eq!(form.fields["title"].cursor, end);
+        form.set("secret", "示例");
+        form.fields.get_mut("secret").unwrap().stops = vec![(0, 8.), (3, 16.), (6, 24.)];
+        form.select_all("secret");
+        assert_eq!(form.context("secret", 20.), Some((true, true, false)));
+        form.preedit.push_str("pin");
+        assert_eq!(form.context("title", 12.), None);
+        assert!(form.focused("secret") && form.composing());
+        assert_eq!(form.fields["secret"].range(), 0..6);
+    }
 
     #[test]
     fn enlarged_amount_field_preserves_the_text_inset() {
