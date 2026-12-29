@@ -5,6 +5,7 @@ struct NotebookDirectory: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @Binding var path: [String]
     let folders: [NotebookFolder]
+    let arrange: (TreeAction) -> Void
     @State private var expanded = false
     @State private var editing = false
     @State private var original: NotebookIdentity?
@@ -25,6 +26,7 @@ struct NotebookDirectory: View {
     }
 
     var body: some View {
+        let list = TreeList(items: visibleFolders.map { TreeItem(folder: $0, parent: path) }, send: arrange)
         Section {
             if editing && (original == nil || !folders.contains(where: { $0.identity == original })) {
                 nameField
@@ -55,9 +57,11 @@ struct NotebookDirectory: View {
                 if let original, folder.identity == original {
                     nameField
                 } else {
-                    row(folder)
+                    row(folder, list: list)
+                        .moveDisabled(editing || folder.identity == nil)
                 }
             }
+            .onMove(perform: editing ? nil : list.drag)
             if let notice {
                 Label(notice, systemImage: "info.circle")
                     .foregroundStyle(.secondary).font(.footnote)
@@ -78,7 +82,7 @@ struct NotebookDirectory: View {
         }
     }
 
-    private func row(_ folder: NotebookFolder) -> some View {
+    private func row(_ folder: NotebookFolder, list: TreeList) -> some View {
         let target = path + [folder.name]
         let compose = {
             guard current(folder, at: target) else { return }
@@ -137,6 +141,7 @@ struct NotebookDirectory: View {
                 if folder.identity != nil {
                     Button("重命名笔记本", systemImage: "pencil", action: rename)
                 }
+                TreeMenu(list: list, item: TreeItem(folder: folder, parent: path))
             }
             Button(action: compose) {
                 Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())

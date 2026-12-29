@@ -130,6 +130,7 @@ struct NotebookTreeRow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     let row: NotebookTree.Row
+    let list: TreeList
     let selected: Bool
     let chooseIcon: () -> Void
     let toggle: () -> Void
@@ -198,6 +199,7 @@ struct NotebookTreeRow: View {
                 Button(row.expanded ? "收起子文档" : "展开子文档",
                        systemImage: row.expanded ? "chevron.up" : "chevron.down", action: toggle)
             }
+            TreeMenu(list: list, item: TreeItem(note: note))
         }
         .privacySensitive()
     }

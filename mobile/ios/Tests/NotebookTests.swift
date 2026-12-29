@@ -146,6 +146,37 @@ extension NotebookTests {
         XCTAssertEqual(results.notes.map(\.id), ["day"])
     }
 
+    func testTreeOrdersSiblingsWithoutChangingRecentSelectionOrFavorites() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"later", "parentId":"oct", "treeOrder":7, "favorite":true],
+            ["kind":"note", "id":"oct", "parentId":"new", "treeOrder":4],
+            ["kind":"note", "id":"new", "treeOrder":2],
+            ["kind":"note", "id":"feb", "parentId":"new", "treeOrder":3],
+            ["kind":"note", "id":"earlier", "parentId":"oct", "treeOrder":6, "favorite":true],
+            ["kind":"note", "id":"old", "treeOrder":0],
+            ["kind":"note", "id":"past", "parentId":"old", "treeOrder":1]
+        ]
+        let recent = NotebookIndex(docs, scope: .recent)
+        let tree = NotebookTree(recent.notes)
+        XCTAssertEqual(recent.notes.first?.id, "later")
+        XCTAssertEqual(NotebookIndex(docs, scope: .favorites).notes.map(\.id), ["later", "earlier"])
+        XCTAssertEqual(tree.rows(currentID: "", expansion: [:]).map(\.id),
+                       ["old", "new", "feb", "oct", "earlier", "later"])
+        XCTAssertEqual(tree.rows(currentID: "past", expansion: [:]).map(\.id), ["old", "past", "new"])
+    }
+
+    func testTreeKeepsStableOrderForTiesAndMissingRanks() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"z"], ["kind":"note", "id":"y", "treeOrder":4],
+            ["kind":"note", "id":"a"], ["kind":"note", "id":"b", "treeOrder":4],
+            ["kind":"note", "id":"invalid", "treeOrder":-1],
+            ["kind":"note", "id":"conflict", "treeOrder":0, "conflict":true]
+        ]
+        let tree = NotebookTree(NotebookIndex(docs, scope: .tree).notes)
+        XCTAssertEqual(tree.rows(currentID: "", expansion: [:]).map(\.id),
+                       ["y", "b", "z", "a", "invalid", "conflict"])
+    }
+
     func testProjectionNeverHidesOrReparentsChildrenUnderUnavailableParents() {
         let docs: [Object] = [
             ["kind":"note", "id":"gone", "deleted":true],

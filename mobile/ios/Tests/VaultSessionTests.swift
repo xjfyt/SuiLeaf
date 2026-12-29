@@ -282,6 +282,7 @@ final class VaultSessionTests: XCTestCase {
         let chain = tree.rows(currentID: child.id, expansion: [:])
         XCTAssertEqual(chain.map(\.depth), [0, 1, 2, 3])
         XCTAssertEqual(chain.last?.note.icon, "🥖")
+        try await checkTreeMoves(model)
         try await checkWritingTools(model)
         let imported = try await model.object([
             "op":"save", "kind":"note", "data":["siyuanId":"local-fixture", "icon":"1f33f", "title":"散记"]
@@ -298,6 +299,35 @@ final class VaultSessionTests: XCTestCase {
         XCTAssertFalse(model.unlocked)
         XCTAssertFalse(editing.dirty)
         XCTAssertEqual(editing.record.string("icon"), "1f33f")
+    }
+
+    @MainActor
+    private func checkTreeMoves(_ model: SuiModel) async throws {
+        let book = try await model.object(["op":"createNotebook", "path":"练习"])
+        let destination = TreeItem(kind: "notebook", id: book.string("id"), rev: book.string("rev"), path: "练习")
+        let first = try await model.object(["op":"save", "kind":"note", "data":["path":"练习","title":"5月"]])
+        let next = try await model.object(["op":"save", "kind":"note", "data":["title":"10月"]])
+        await model.refresh()
+        let source = try XCTUnwrap(TreeItem(note: LibraryNote(next)))
+        _ = try await model.moveTree(source, to: destination, position: "inside", session: TreeSession(model: model))
+        let moved = try XCTUnwrap(model.notes.first { $0.string("id") == source.id })
+        XCTAssertEqual(moved.string("path"), destination.path)
+        let current = try XCTUnwrap(TreeItem(note: LibraryNote(moved)))
+        let target = try XCTUnwrap(TreeItem(note: LibraryNote(first)))
+        _ = try await model.moveTree(current, to: target, position: "before", session: TreeSession(model: model))
+        let pages = NotebookIndex(model.notes, scope: .tree, path: ["练习"]).notes
+        XCTAssertEqual(NotebookTree(pages).rows(currentID: "", expansion: [:]).map(\.id), [current.id, target.id])
+        let plan = try await model.trashPlan(destination, session: TreeSession(model: model))
+        XCTAssertEqual(NotebookIndex(model.notes, scope: .tree, path: ["练习"]).notes.count, 2)
+        _ = try await model.trashTree(plan)
+        XCTAssertFalse(model.bookOrder.contains("练习"))
+        XCTAssertEqual(model.trash.filter { [target.id, current.id].contains($0.string("id")) }.count, 2)
+        let undo = try XCTUnwrap(model.treeUndo)
+        XCTAssertEqual(undo.count, 3)
+        try await model.undoTrash(undo)
+        XCTAssertNil(model.treeUndo)
+        XCTAssertTrue(model.bookOrder.contains("练习"))
+        XCTAssertEqual(NotebookIndex(model.notes, scope: .tree, path: ["练习"]).notes.count, 2)
     }
 
     @MainActor

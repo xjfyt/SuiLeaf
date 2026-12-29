@@ -17,11 +17,16 @@ struct NotebookView: View {
     @State private var choosingIcon: LibraryNote?
     @State private var iconIssue: String?
     @State private var changingIcon = false
+    @StateObject private var changes = TreeChanges()
+    @State private var arranging: EditMode = .inactive
 
     private var scope: NotebookScope { path.isEmpty ? filter : .tree }
 
     var body: some View {
-        let index = NotebookIndex(model.notes, scope: scope, path: path, tag: tag, notebooks: model.notebooks)
+        let index = NotebookIndex(model.notes, scope: scope, path: path, tag: tag, notebooks: model.notebooks,
+                                  bookOrder: model.bookOrder)
+        let session = TreeSession(model: model)
+        let arrange: (TreeAction) -> Void = { changes.receive($0, session: session, model: model) }
         NavigationStack {
             List {
                 Button { searching = true } label: {
@@ -40,11 +45,12 @@ struct NotebookView: View {
                 }
                 if !tag.isEmpty || filter != .recent { activeFilter }
                 if filter == .recent && tag.isEmpty {
-                    NotebookDirectory(path: $path, folders: index.folders)
+                    NotebookDirectory(path: $path, folders: index.folders, arrange: arrange)
                 }
-                listing(index)
+                listing(index, arrange: arrange)
             }
             .listStyle(.insetGrouped)
+            .environment(\.editMode, $arranging)
             .listSectionSpacing(14)
             .scrollDismissesKeyboard(.interactively)
             .scrollContentBackground(.hidden).background(Color.paper)
@@ -56,10 +62,14 @@ struct NotebookView: View {
                     Button { dismiss() } label: { Label("关闭目录", systemImage: "xmark") }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    NavigationLink { DiaryCalendarView() } label: { Label("日记日历", systemImage: "calendar") }
-                    moreMenu(index)
-                    if scope != .sealed {
-                        Button(action: compose) { Label("新建笔记", systemImage: "square.and.pencil") }
+                    if arranging.isEditing {
+                        Button("完成") { arranging = .inactive }
+                    } else {
+                        NavigationLink { DiaryCalendarView() } label: { Label("日记日历", systemImage: "calendar") }
+                        moreMenu(index)
+                        if scope != .sealed {
+                            Button(action: compose) { Label("新建笔记", systemImage: "square.and.pencil") }
+                        }
                     }
                 }
             }
@@ -84,6 +94,7 @@ struct NotebookView: View {
                 }.leafAppearance(model.appearance)
             }
             .disabled(changingIcon)
+            .modifier(TreeDialogs(changes: changes))
             .alert("图标未更新", isPresented: Binding(get: { iconIssue != nil },
                                                  set: { if !$0 { iconIssue = nil } })) {
                 Button("知道了") {}
@@ -99,7 +110,7 @@ struct NotebookView: View {
             .refreshable { await model.refresh() }
         }
         .tint(Color.pine)
-        .interactiveDismissDisabled(changingIcon)
+        .interactiveDismissDisabled(changingIcon || changes.busy)
     }
 
     private func openImport() {
@@ -148,6 +159,10 @@ struct NotebookView: View {
 
     private func moreMenu(_ index: NotebookIndex) -> some View {
         Menu {
+            // Explicit handles remain usable when a long press opens the context menu.
+            if filter == .recent && tag.isEmpty && (index.folders.count > 1 || index.notes.count > 1) {
+                Button("拖动排序", systemImage: "arrow.up.arrow.down") { arranging = .active }
+            }
             Section {
                 Button("新建表格笔记", systemImage: "tablecells.badge.ellipsis", action: createTable)
                     .disabled(creating)
@@ -197,7 +212,7 @@ struct NotebookView: View {
     }
 
     @ViewBuilder
-    private func listing(_ index: NotebookIndex) -> some View {
+    private func listing(_ index: NotebookIndex, arrange: @escaping (TreeAction) -> Void) -> some View {
         let root = path.isEmpty && filter == .recent && tag.isEmpty
         let tables = root ? TableData.noteTables(model.tables, matching: "").map(TableNote.init) : []
         let showLocked = root && !model.lockedRows.isEmpty
@@ -207,12 +222,15 @@ struct NotebookView: View {
                 if filter == .recent && tag.isEmpty {
                     let active = model.currentNoteID
                     let rows = NotebookTree(index.notes).rows(currentID: active, expansion: expansion)
+                    let list = TreeList(items: rows.map { TreeItem(note: $0.note) }, send: arrange)
                     ForEach(rows) { row in
-                        NotebookTreeRow(row: row, selected: row.id == active, chooseIcon: { choosingIcon = row.note }) {
+                        NotebookTreeRow(row: row, list: list, selected: row.id == active, chooseIcon: { choosingIcon = row.note }) {
                             expansion[row.id] = !row.expanded
                         }
+                        .moveDisabled(TreeItem(note: row.note) == nil)
                         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
                     }
+                    .onMove(perform: list.drag)
                 } else {
                     // Favorites and tags must reveal matches even if ancestors are collapsed.
                     ForEach(index.notes) { note in LibraryNoteRow(note: note) }

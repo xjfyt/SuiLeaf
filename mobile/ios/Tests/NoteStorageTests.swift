@@ -118,6 +118,16 @@ final class NoteStorageTests: XCTestCase {
         XCTAssertEqual(data.string("path"), "行程")
     }
 
+    func testEditingANoteNeverStoresTheDirectoryRank() {
+        let source: Object = ["id":"daily", "treeOrder":0, "parentId":"month", "date":"2026-01-02"]
+        var fields = NoteFields(source)
+        fields.body = "补记"
+        let saved = fields.merging(into: source)
+        XCTAssertNil(saved["treeOrder"])
+        XCTAssertEqual(saved.string("date"), "2026-01-02")
+        XCTAssertEqual(saved.string("parentId"), "month")
+    }
+
     func testEditingAnImportedChildPreservesOriginalPath() {
         let source: Object = ["id":"i","path":"行程","storedPath":"行程/夏天",
                               "sourcePath":"行程/夏天","parentId":"p","icon":"🌿"]

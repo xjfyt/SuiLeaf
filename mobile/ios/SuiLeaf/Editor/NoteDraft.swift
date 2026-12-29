@@ -22,7 +22,7 @@ struct NoteFields: Equatable {
 
     func merging(into record: Object, original: Object? = nil) -> Object {
         let metadata: Set<String> = ["id", "rev", "kind", "locked", "deleted", "conflict", "updatedAt",
-                                     "storedPath", "diaryTree", "parentRev"]
+                                     "storedPath", "treeOrder", "diaryTree", "parentRev"]
         var data = (original ?? record).filter { !metadata.contains($0.key) }
         data["title"] = title
         data["body"] = body

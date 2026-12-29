@@ -123,10 +123,17 @@ private struct RecycleBin: View {
     @State private var entry: Object?
     @State private var password = ""
     @State private var restoring = false
+    @State private var batch: TreeUndo?
+    @State private var restoreIssue: String?
 
     var body: some View {
         let items = model.trash
         List {
+            if let undo = model.treeUndo, undo.count > 1 {
+                Button("恢复上次移入的 \(undo.count) 项", systemImage: "arrow.uturn.backward") {
+                    batch = undo
+                }.disabled(restoring)
+            }
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
                 Button {
@@ -148,6 +155,23 @@ private struct RecycleBin: View {
         }
         .scrollContentBackground(.hidden).background(Color.paper)
         .navigationTitle("回收站")
+        .alert("恢复上次移入的全部内容？", isPresented: Binding(
+            get: { batch != nil }, set: { if !$0 { batch = nil } }
+        ), presenting: batch) { selected in
+            Button("取消", role: .cancel) {}
+            Button("恢复") {
+                restoring = true
+                Task { @MainActor in
+                    defer { restoring = false }
+                    do { try await model.undoTrash(selected) }
+                    catch is CancellationError { return }
+                    catch { restoreIssue = error.localizedDescription }
+                }
+            }
+        } message: { selected in Text("将一起恢复 \(selected.count) 项。") }
+        .alert("无法恢复", isPresented: Binding(
+            get: { restoreIssue != nil }, set: { if !$0 { restoreIssue = nil } }
+        )) { Button("知道了") {} } message: { Text(verbatim: restoreIssue ?? "") }
         .alert("恢复这条记录？", isPresented: Binding(
             get: { entry != nil }, set: { if !$0 { entry = nil } }
         ), presenting: entry) { selected in
@@ -162,7 +186,7 @@ private struct RecycleBin: View {
     }
 
     private func name(_ item: Object) -> String {
-        let kind = ["note":"笔记", "row":"数据行", "table":"表格", "asset":"附件"][item.string("kind")] ?? "记录"
+        let kind = ["note":"笔记", "notebook":"笔记本", "row":"数据行", "table":"表格", "asset":"附件"][item.string("kind")] ?? "记录"
         return "\(kind) · \(item.string("id").suffix(8))"
     }
 

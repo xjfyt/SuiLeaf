@@ -136,8 +136,17 @@ struct NotebookIndex {
         return proposed
     }
 
+    static func bookRanks(_ paths: [String]) -> [String: Int] {
+        Dictionary(paths.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: min)
+    }
+
+    static func precedes(_ a: String, _ b: String, ranks: [String: Int]) -> Bool {
+        let first = ranks[a] ?? .max, second = ranks[b] ?? .max
+        return first == second ? a.localizedStandardCompare(b) == .orderedAscending : first < second
+    }
+
     init(_ objects: [Object], scope: NotebookScope, path: [String] = [], tag: String = "",
-         matches: [String: String]? = nil, notebooks: [Object] = []) {
+         matches: [String: String]? = nil, notebooks: [Object] = [], bookOrder: [String] = []) {
         var counts: [String: Int] = [:]
         var explicit = Set<String>()
         var physical = Set<String>()
@@ -185,7 +194,9 @@ struct NotebookIndex {
             }
             visible.append(note)
         }
-        folders = counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+        let ranks = Self.bookRanks(bookOrder)
+        let prefix = path.isEmpty ? "" : path.joined(separator: "/") + "/"
+        folders = counts.keys.sorted { Self.precedes(prefix + $0, prefix + $1, ranks: ranks) }
             .map { NotebookFolder(name: $0, count: counts[$0, default: 0], isNotebook: explicit.contains($0),
                                    identity: identities[$0],
                                    allowsIcon: explicit.contains($0) ? identities[$0] != nil : physical.contains($0)) }
@@ -266,8 +277,7 @@ struct NotebookTree {
             }
         }
 
-        // Input is newest first. Place each branch at its most recent edit
-        // rather than burying today's entry under an old year document.
+        // Build in recent-edit order as a stable fallback for older snapshots.
         var roots: [String] = []
         var children: [String: [String]] = [:]
         visited.removeAll(keepingCapacity: true)
@@ -279,10 +289,19 @@ struct NotebookTree {
                 id = owner
             }
         }
+        // The core ranks visible siblings. Keep the original input for auto-expansion.
+        func rank(_ id: String) -> Int {
+            guard let value = pages[id]?.object["treeOrder"] as? Int, value >= 0 else { return .max }
+            return value
+        }
+        func ordered(_ siblings: [String]) -> [String] {
+            guard siblings.count > 1 else { return siblings }
+            return siblings.sorted { rank($0) < rank($1) }
+        }
         self.pages = pages
         self.parent = parent
-        self.roots = roots
-        self.children = children
+        self.roots = ordered(roots)
+        self.children = children.mapValues(ordered)
         recentChild = notes.first { parent[$0.id] != nil }?.id
     }
 

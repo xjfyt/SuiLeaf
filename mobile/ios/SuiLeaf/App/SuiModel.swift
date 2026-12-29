@@ -28,8 +28,11 @@ final class SuiModel: ObservableObject {
     @Published private(set) var savingAppearance = false
     @Published private(set) var notes: [Object] = []
     @Published private(set) var notebooks: [Object] = []
+    @Published private(set) var bookOrder: [String] = []
+    private(set) var treeToken = ""
     @Published private(set) var tables: [Object] = []
     @Published private(set) var trash: [Object] = []
+    @Published private(set) var treeUndo: TreeUndo?
     @Published private(set) var lockedRows: [Object] = []
     @Published private(set) var sessionEpoch = 0
     @Published private(set) var generation = 0
@@ -266,7 +269,7 @@ final class SuiModel: ObservableObject {
         }
         try ticket.check()
         if ["save","delete","restore","protect","csvImport","import","resolve","createNotebook","renameNotebook",
-            "setNotebookIcon","createDailyLink"].contains(op) {
+            "setNotebookIcon","createDailyLink","moveTree","trashTree","undoTrash"].contains(op) {
             mutationSignal &+= 1
         }
         return result
@@ -328,9 +331,23 @@ final class SuiModel: ObservableObject {
         refreshID &+= 1
         let id = refreshID
         do {
-            guard let objects = try await call(["op":"overview"]) as? [Object],
-                  let bookList = try await call(["op":"notebooks"]) as? [Object],
-                  let tableList = try await call(["op":"tables"]) as? [Object] else {
+            // Get the directory and its order in the same read. Older cores return a flat list.
+            let overview = try await call(["op":"overview", "includeBooks":true])
+            let directory = overview as? Object
+            let objects: [Object]
+            let bookList: [Object]
+            if let directory, let rows = directory["notes"] as? [Object],
+               let books = directory["notebooks"] as? [Object] {
+                objects = rows
+                bookList = books
+            } else if let rows = overview as? [Object],
+                      let books = try await call(["op":"notebooks"]) as? [Object] {
+                objects = rows
+                bookList = books
+            } else {
+                throw HostError("无法读取资料目录。")
+            }
+            guard let tableList = try await call(["op":"tables"]) as? [Object] else {
                 throw HostError("无法读取资料目录。")
             }
             let snapshot = try await object(["op":"status"])
@@ -346,8 +363,11 @@ final class SuiModel: ObservableObject {
                 skipCurrent(currentNoteID)
             }
             notebooks = bookList
+            bookOrder = directory?["bookOrder"] as? [String] ?? []
+            treeToken = directory?.string("treeToken") ?? ""
             tables = tableList.filter { !$0.flag("deleted") }
             trash = objects.filter { $0.flag("deleted") }
+            if treeUndo?.available(in: trash) == false { treeUndo = nil }
             lockedRows = live.filter { $0.string("kind") == "row" && $0.flag("locked") }
             status = snapshot
             generation &+= 1
@@ -358,6 +378,38 @@ final class SuiModel: ObservableObject {
         guard parent.string("kind") == "note", !parent.flag("locked"), !parent.flag("deleted"),
               !parent.flag("conflict"), !parent.string("id").isEmpty, !parent.string("rev").isEmpty else { return }
         openNote(["parentId":parent.string("id")], parentRevision: parent.string("rev"))
+    }
+
+    var canEditTree: Bool {
+        unlocked && !locking && !sealedFailure && !switching && !changingAccess && unsavedForms.isEmpty
+    }
+
+    /// Keep the page stable while the core checks the tree and commits. Never retire
+    /// an open draft for a failed write or a confirmation from another session.
+    func commitTree(_ request: Object, session: TreeSession, removing ids: Set<String> = []) async throws -> Object {
+        try session.check(self)
+        switching = true
+        defer { switching = false }
+        let result = try await object(request)
+        guard sessionEpoch == session.epoch, status.string("vaultId") == session.vaultID,
+              unlocked, !locking, !sealedFailure else { throw CancellationError() }
+        if !ids.isEmpty,
+           result.string("token") == request.string("token"),
+           let removed = result["ids"] as? [String], removed.count == ids.count, Set(removed) == ids {
+            treeUndo = TreeUndo(result, expected: ids)
+            if presented?.id == session.pageID, ids.contains(currentNoteID) {
+                flush = nil
+                capturePosition = nil
+                currentNoteID = ""
+                // The initial editor can acquire an ID on first save while presented is nil.
+                presented = presented == nil ? OpenPage(note: [:], parentRevision: nil, position: nil) : nil
+            }
+        }
+        await refresh()
+        guard sessionEpoch == session.epoch, status.string("vaultId") == session.vaultID,
+              unlocked, !locking, !sealedFailure else { throw CancellationError() }
+        guard generation != session.generation else { throw HostError("已保存，请下拉刷新目录核对结果。") }
+        return result
     }
 
     func setDocumentIcon(_ icon: String, on note: LibraryNote) async throws {
@@ -547,8 +599,11 @@ final class SuiModel: ObservableObject {
         flush = nil
         notes.removeAll()
         notebooks.removeAll()
+        bookOrder.removeAll()
+        treeToken = ""
         tables.removeAll()
         trash.removeAll()
+        treeUndo = nil
         lockedRows.removeAll()
         message = nil
         recoveryCode = nil
