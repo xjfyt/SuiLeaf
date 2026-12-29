@@ -1,6 +1,7 @@
 //! 桌面编辑会话。两种视图共享 Markdown 原文、字节选区和撤销历史。
 //! 渲染或输入法预编辑均不写入正文。只有一次完整替换会推进 revision。
 
+mod columns;
 mod commands;
 mod filter;
 mod find;
@@ -8,12 +9,15 @@ mod grid;
 mod history;
 mod input;
 mod menu;
+mod reading;
 mod rich;
 mod source;
 
 use std::{cell::OnceCell, ops::Range};
 
+pub(crate) use grid::TableContext;
 use plinth_render::{Frame, Rect};
+pub(crate) use reading::ReadingPosition;
 use unicode_segmentation::{GraphemeCursor, UnicodeSegmentation};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -78,6 +82,7 @@ pub struct Editor {
     selection_stats: OnceCell<Option<Zeroizing<String>>>,
     suppress_drag: bool,
     thumb_grab: Option<f32>,
+    column_drag: Option<columns::Drag>,
 }
 
 impl Editor {
@@ -148,6 +153,7 @@ impl Editor {
     }
 
     fn select(&mut self, cursor: Cursor) {
+        self.cancel_column_drag();
         self.selection_stats.take();
         self.thumb_grab = None;
         self.cursor = cursor.clamped(self.text());
@@ -160,6 +166,12 @@ impl Editor {
     fn move_to(&mut self, caret: usize, extend: bool) {
         let anchor = if extend { self.cursor.anchor } else { caret };
         self.select(Cursor { caret, anchor });
+    }
+
+    pub fn set_table_titles(&mut self, titles: Option<&crate::tree::TableTitles>) {
+        if self.rich.set_table_titles(titles) {
+            self.layout_valid = false;
+        }
     }
 
     /// 仅使用宿主明确传入的已授权像素。编辑器无权自行读取路径或请求网络。
@@ -181,6 +193,7 @@ impl Editor {
             return area;
         }
         if !focused {
+            self.cancel_column_drag();
             self.marked.zeroize();
             self.menu.close();
         }
@@ -374,6 +387,7 @@ impl Editor {
 
     /// 单击定位、双击选词、三击选择当前段。交互控件被命中时不启动拖选。
     pub fn click(&mut self, x: f32, y: f32, shift: bool, count: u8) {
+        self.cancel_column_drag();
         self.suppress_drag = true;
         self.thumb_grab = None;
         if self.filter.active() {
@@ -403,6 +417,9 @@ impl Editor {
             return;
         }
         if !self.raw && !shift {
+            if self.start_column_drag(x, y) {
+                return;
+            }
             if self.rich.toggle_at(x, y) {
                 self.layout_valid = false;
                 return;
@@ -444,6 +461,9 @@ impl Editor {
     }
 
     pub fn drag(&mut self, x: f32, y: f32) {
+        if self.resize_column(x) {
+            return;
+        }
         if self.thumb_grab.is_some() && !self.filter.active() {
             self.drag_thumb(y);
             return;
@@ -458,6 +478,9 @@ impl Editor {
 
     /// 预编辑文本留在视图中，直到宿主明确提交或取消。
     pub fn preedit(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.cancel_column_drag();
+        }
         if self.filter.active() {
             self.filter.preedit(text);
             return;
@@ -510,6 +533,21 @@ impl Editor {
             return;
         }
         self.write(text);
+    }
+
+    /// 以 UTF-8 字节范围替换一段原文，并将光标放在末尾。无效选区、组词和
+    /// 查找状态下保持原样。整次替换可一次撤销。
+    pub fn replace_range(&mut self, range: Range<usize>, text: &str) -> bool {
+        if self.composing()
+            || self.filter.active()
+            || self.find.is_some()
+            || self.body.get(range.clone()).is_none()
+        {
+            return false;
+        }
+        let after = Cursor::point(range.start + text.len());
+        self.replace(range, text, after);
+        true
     }
 
     fn write(&mut self, text: &str) {

@@ -1,4 +1,6 @@
 //! 面板约定、共享绘制和输入事件。坐标一律使用逻辑像素。
+mod chrome;
+pub use chrome::CloseStyle;
 mod material;
 mod motion;
 mod reflection;
@@ -115,6 +117,8 @@ pub trait Panel {
 
     fn sidebar_changed(&mut self, _ctx: &mut Ctx) {}
 
+    fn table_titles(&mut self, _titles: Option<&crate::tree::TableTitles>) {}
+
     // 本机免密不应延长单篇密码的有效期。
     fn sensitive(&self) -> bool {
         false
@@ -126,6 +130,21 @@ pub trait Panel {
 
     fn leave(&mut self, _ctx: &mut Ctx) -> Result<()> {
         Ok(())
+    }
+
+    // 历史只接收已经提交的笔记位置。普通面板沿用各自的离开校验。
+    fn leave_for_history(
+        &mut self,
+        ctx: &mut Ctx,
+    ) -> Result<Option<crate::notes::ReadingPosition>> {
+        self.leave(ctx)?;
+        Ok(None)
+    }
+
+    fn restore_position(&mut self, _position: crate::notes::ReadingPosition) {}
+
+    fn history_blocked(&self) -> bool {
+        false
     }
 
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect);
@@ -142,6 +161,7 @@ pub struct Surface {
     pub pointer: Option<(f32, f32)>,
     pub ime: Option<(f32, f32)>,
     pub text_area: Option<Rect>,
+    pub column_zones: Vec<Rect>,
     pub tooltip: Option<(Rect, String)>,
     pub reduced_transparency: bool,
     pub increased_contrast: bool,
@@ -166,6 +186,7 @@ impl Surface {
         self.tabs.clear();
         self.ime = None;
         self.text_area = None;
+        self.column_zones.clear();
         self.tooltip = None;
     }
 
@@ -190,6 +211,11 @@ impl Surface {
             self.schedule(Instant::now() + Duration::from_millis(16));
         }
         1. - (1. - t).powi(3)
+    }
+
+    pub fn over_divider(&self, position: Option<(f32, f32)>) -> bool {
+        self.over_text(position)
+            && position.is_some_and(|(x, y)| self.column_zones.iter().any(|r| r.contains(x, y)))
     }
 
     pub fn over_text(&self, position: Option<(f32, f32)>) -> bool {

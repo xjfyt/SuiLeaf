@@ -43,8 +43,9 @@ impl Underlay {
             ctx: ui.ctx,
             surface: &mut surface,
         };
-        navigation::sidebar(&mut page, area, &self.route, tree);
+        navigation::sidebar(&mut page, area, &self.route, tree, [false; 2]);
         let body = Rect::new(SIDEBAR, 0., (area.w - SIDEBAR).max(0.), area.h);
+        self.panel.table_titles(tree.table_titles(page.ctx));
         self.panel.draw(&mut page, body);
         mem::swap(&mut ui.ctx.return_note, &mut self.previous);
         mem::swap(&mut ui.ctx.open_note_id, &mut self.note);
@@ -129,6 +130,7 @@ impl Shell {
     }
 
     pub(super) fn expire_session(&mut self) -> Result<()> {
+        self.history = Default::default();
         self.menu.close();
         self.underlay = None;
         self.dismiss_picker();

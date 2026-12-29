@@ -1,4 +1,5 @@
 //! 跨平台桌面会话。离开页面要先确认草稿安全，且仅由发起请求的页面消费回执。
+mod history;
 mod modal;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ use crate::navigation::{self, SIDEBAR};
 use crate::tree::SidebarTree;
 use crate::ui::*;
 use crate::{form, library::Library, lock::Lock, notes::Notes, settings::Settings, sheets::Sheets};
+pub(crate) use history::Direction;
 
 const IDLE: Duration = Duration::from_secs(10 * 60);
 const REAUTH: &str = "$resume";
@@ -37,6 +39,7 @@ pub struct Shell {
     pub ctx: Ctx,
     pub surface: Surface,
     panel: Box<dyn Panel>,
+    history: history::History,
     underlay: Option<modal::Underlay>,
     menu: crate::context_menu::Menu,
     tree: SidebarTree,
@@ -71,6 +74,7 @@ impl Shell {
         Ok(Self {
             ctx,
             panel,
+            history: Default::default(),
             underlay: None,
             menu: Default::default(),
             tree: SidebarTree::default(),
@@ -88,6 +92,10 @@ impl Shell {
     }
 
     fn navigate(&mut self, route: Route) -> Result<()> {
+        self.navigate_to(route, None)
+    }
+
+    fn navigate_to(&mut self, route: Route, direction: Option<Direction>) -> Result<()> {
         if self.ctx.busy() {
             bail!("操作仍在进行，请稍后再试");
         }
@@ -117,7 +125,8 @@ impl Shell {
             return self.refresh_tree();
         }
         self.dismiss_picker();
-        self.panel.leave(&mut self.ctx)?;
+        let position = self.panel.leave_for_history(&mut self.ctx)?;
+        let origin = history::Visit::leaving(&self.route, position);
         let previous = self.ctx.open_note_id.take();
         self.tree.cancel(&mut self.ctx);
         let mut rename_result = Ok(());
@@ -191,6 +200,12 @@ impl Shell {
         self.panel = panel_for(&route);
         self.route = route.clone();
         self.panel.enter(&mut self.ctx, route)?;
+        if let Some(position) = self
+            .history
+            .arrive(&self.ctx, &self.route, origin, direction)
+        {
+            self.panel.restore_position(position);
+        }
         if self.route == Route::Lock && self.ctx.status["exists"] == false {
             // 从空库恢复流程返回时继续使用本地模式。
             self.panel
@@ -285,6 +300,7 @@ impl Shell {
     }
 
     pub fn lock(&mut self) {
+        self.history = Default::default();
         self.menu.close();
         self.surface.clear_feedback();
         self.dismiss_picker();
@@ -331,6 +347,7 @@ impl Shell {
         self.restore_page()?;
         self.panel.leave(&mut self.ctx)?;
         self.ctx.call(json!({"op":"lock"}))?;
+        self.history = Default::default();
         Ok(())
     }
 
@@ -420,6 +437,15 @@ impl Shell {
         if self.route.full() || self.ctx.busy() || self.menu.is_open() {
             return Ok(false);
         }
+        if matches!(key, "[" | "]") {
+            self.surface.key_feedback(key);
+            self.travel(if key == "[" {
+                Direction::Back
+            } else {
+                Direction::Forward
+            })?;
+            return Ok(true);
+        }
         let route = match key {
             "n" => Route::New(None),
             "p" => Route::Search,
@@ -498,6 +524,8 @@ impl Shell {
     fn action(&mut self, id: &str) -> Result<()> {
         let route = match id {
             "$palette-close" if self.route == Route::Search => Route::Dismiss,
+            "$back" => return self.travel(Direction::Back),
+            "$forward" => return self.travel(Direction::Forward),
             "$today" => Route::Today,
             "$new" => Route::New(None),
             "$settings" => Route::Settings,
@@ -605,6 +633,11 @@ impl Shell {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let obscured = self.obscured();
+        let history = if self.can_travel() {
+            self.history.buttons()
+        } else {
+            [false; 2]
+        };
         self.surface.reset();
         let area = f.bounds();
         let mut ui = Ui {
@@ -666,8 +699,9 @@ impl Shell {
         } else if !self.route.has_tree() {
             self.panel.draw(&mut ui, area);
         } else {
-            navigation::sidebar(&mut ui, area, &self.route, &mut self.tree);
+            navigation::sidebar(&mut ui, area, &self.route, &mut self.tree, history);
             let body = Rect::new(SIDEBAR, 0., (area.w - SIDEBAR).max(0.), area.h);
+            self.panel.table_titles(self.tree.table_titles(ui.ctx));
             self.panel.draw(&mut ui, body);
         }
         if self.guarded.is_none() {

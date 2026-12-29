@@ -1,4 +1,9 @@
 //! 用临时加密库和离屏窗口贯通建库、中文输入、导航、关锁与数据恢复。
+mod links;
+mod navigation;
+mod tables;
+mod writing;
+
 use super::*;
 use image::ImageEncoder;
 use plinth_render::Renderer;
@@ -502,14 +507,12 @@ fn search_and_settings_restore_selection_and_consume_background_clicks() -> Resu
     let original = app.ctx.return_note.clone().context("原文档标识缺失")?;
     snapshot_at(&mut app, "settings-sheet", 1190., 790., 1.)?;
     assert!(app.surface.hits.rect_of(&"$new".to_owned()).is_none());
-    assert!(
-        app.surface
-            .hits
-            .rect_of(&"prefs.close".to_owned())
-            .unwrap()
-            .x
-            < 280.
-    );
+    let close = app.surface.hits.rect_of(&"prefs.close".to_owned()).unwrap();
+    if cfg!(target_os = "macos") {
+        assert!(close.x < 280.);
+    } else {
+        assert!(close.right() > 910.);
+    }
     click(&mut app, "appearance.mode.abyss")?;
     click(&mut app, "appearance.accent.teal")?;
     snapshot_at(&mut app, "settings-dark", 1190., 790., 1.)?;

@@ -206,6 +206,8 @@ impl Surface {
 
     pub fn key_feedback(&mut self, key: &str) {
         match key {
+            "[" => self.key_pulse("$back"),
+            "]" => self.key_pulse("$forward"),
             "n" => self.key_pulse("$new"),
             "p" => self.key_pulse("$search"),
             "," => self.key_pulse("$settings"),
