@@ -67,7 +67,9 @@ fun MainActivity.recallDraft() {
     val pending = InterruptedEdit.queue.firstOrNull { it.vault == vaultId } ?: return
     fun recover(password: String?) {
         worker({
-            check(invokeCore(json("op" to "status")).str("vaultId") == pending.vault)
+            val mode = VaultAccess(invokeCore(json("op" to "status")))
+            check(mode.unlocked && mode.vaultId == pending.vault)
+            if (mode.autoOpen) invokeCore(json("op" to "verifyLocal", "vaultId" to pending.vault))
             if (!pending.privateNote && pending.source != null) {
                 // A remote device might have added an independent lock after this edit.
                 invokeCore(json("op" to "get", "id" to pending.source))

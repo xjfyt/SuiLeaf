@@ -49,6 +49,7 @@ internal class DirectoryNames(private val activity: MainActivity, private val cr
         if (note.isNotBlank()) panel.add(text(note, 13, Faded))
         if (previous != null) host.removeView(previous)
         host.addView(panel, at, LinearLayout.LayoutParams(-1, -2))
+        panel.enterMotion(writing = true)
         editor = input
         fun busy(state: Boolean) {
             input.isEnabled = !state

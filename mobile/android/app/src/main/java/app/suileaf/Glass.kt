@@ -1,8 +1,5 @@
 package app.suileaf
 
-import android.animation.ObjectAnimator
-import android.animation.StateListAnimator
-import android.animation.ValueAnimator
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.LinearGradient
@@ -14,7 +11,6 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.drawable.Drawable
 import android.view.View
-import android.view.animation.DecelerateInterpolator
 
 /**
  * A translucent surface with a cool edge, a white specular rim and a softer
@@ -38,6 +34,18 @@ internal class Glass(
     private val outer = RectF()
     private val inner = RectF()
     private var curve = radius
+    private var pressed = false
+
+    override fun isStateful() = true
+
+    override fun onStateChange(state: IntArray): Boolean {
+        val down = android.R.attr.state_pressed in state && android.R.attr.state_enabled in state
+        if (pressed == down) return false
+        pressed = down
+        invalidateSelf()
+        return true
+    }
+
     override fun onBoundsChange(bounds: Rect) {
         if (bounds.isEmpty) return
         outer.set(bounds)
@@ -69,7 +77,10 @@ internal class Glass(
     override fun draw(canvas: Canvas) {
         canvas.drawRoundRect(outer, curve, curve, face)
         canvas.drawRoundRect(outer, curve, curve, rim)
-        canvas.drawRoundRect(inner, curve - density, curve - density, reflection)
+        val corner = (curve - density).coerceAtLeast(0f)
+        // Keep optical feedback even when the system has disabled motion.
+        reflection.strokeWidth = density * if (pressed) 2.1f else 1.2f
+        canvas.drawRoundRect(inner, corner, corner, reflection)
     }
 
     override fun setAlpha(alpha: Int) {
@@ -95,20 +106,4 @@ internal fun View.softShadow(depth: Float) {
     elevation = resources.displayMetrics.density * depth
     outlineAmbientShadowColor = tint(Pine, 58)
     outlineSpotShadowColor = tint(Ink, 54)
-}
-
-internal fun View.pressMotion() {
-    if (!ValueAnimator.areAnimatorsEnabled()) return
-    stateListAnimator = StateListAnimator().apply {
-        fun scale(k: Float, ms: Long) = ObjectAnimator.ofPropertyValuesHolder(
-            this@pressMotion,
-            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_X, k),
-            android.animation.PropertyValuesHolder.ofFloat(View.SCALE_Y, k)
-        ).apply {
-            duration = ms
-            interpolator = DecelerateInterpolator()
-        }
-        addState(intArrayOf(android.R.attr.state_pressed), scale(.964f, 90))
-        addState(intArrayOf(), scale(1f, 170))
-    }
 }

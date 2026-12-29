@@ -45,7 +45,19 @@ private class LoginPage(private val host: MainActivity, form: View) : LinearLayo
     }
 }
 
-internal fun MainActivity.renderLogin(existing: Boolean) {
+internal fun MainActivity.renderContinue() {
+    val panel = column(24).apply {
+        gravity = Gravity.CENTER
+        add(button("继续写作", true) { openLocal() })
+        if (access.hasPassword) {
+            gap()
+            add(button("使用库密码") { renderLogin() })
+        }
+    }
+    replaceContent(panel)
+}
+
+internal fun MainActivity.renderLogin() {
     val content = column(22).apply {
         background = glass(radius = 30)
         softShadow(8f)
@@ -57,15 +69,11 @@ internal fun MainActivity.renderLogin(existing: Boolean) {
         addView(LoginPage(this@renderLogin, content))
     }
     replaceContent(scroll)
-    content.add(text(if (existing) "解锁资料库" else "创建本机资料库", 23, Ink, true).apply {
+    content.add(text("解锁笔记库", 23, Ink, true).apply {
         isAccessibilityHeading = true
     })
-    if (!existing) {
-        content.gap(6)
-        content.add(text("主密码至少 8 个字符，用于保护本机笔记。", 14, Faded))
-    }
     content.gap(18)
-    val password = field("主密码", secret = true)
+    val password = field("库密码", secret = true)
     val eye = iconButton("eye", "显示密码") {}
     fun reveal(visible: Boolean) {
         if (visible == eye.isSelected) return
@@ -99,49 +107,49 @@ internal fun MainActivity.renderLogin(existing: Boolean) {
         accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
     }
     content.add(hint)
-    val proceed = button(if (existing) "解锁" else "创建资料库", true) {}.apply {
+    val proceed = button("解锁", true) {}.apply {
         minHeight = dp(50)
         textSize = 16f
     }
-    val alternate = button(if (existing) "使用离线恢复码" else "从备份或 S3 恢复") {
+    val alternate = button("使用离线恢复码") {
         reveal(false)
-        if (existing) recoverPassword() else showRestore()
+        recoverPassword()
     }
-    val biometric = button("使用生物识别解锁") { reveal(false); biometricLogin() }
+    val biometric = button(if (legacyBiometric) "使用生物识别" else "使用系统认证") {
+        reveal(false)
+        biometricLogin()
+    }
     val controls = listOf(proceed, alternate, biometric, password, eye)
     content.add(proceed)
-    if (existing && biometricEnabled) {
+    if (access.systemEligible && biometricEnabled) {
         content.gap()
         content.add(biometric)
+        // Prompt once per automatic unlock. Cancellation leaves the password form in place.
+        biometric.post {
+            if (biometric.isAttachedToWindow && biometric.hasWindowFocus() && password.text.isEmpty()) {
+                biometricLogin(automatic = true)
+            }
+        }
     }
     content.gap()
     content.add(alternate)
     proceed.setOnClickListener {
         reveal(false)
         val secret = password.text.toString()
-        if (secret.isEmpty() || !existing && secret.codePointCount(0, secret.length) < 8) {
-            hint.text = if (existing) "请输入密码" else "密码至少需要 8 个字符"
+        if (secret.isEmpty()) {
+            hint.text = "请输入库密码"
             return@setOnClickListener
         }
-        hint.text = if (existing) "正在验证…" else "正在创建…"
+        hint.text = "正在验证…"
         hint.setTextColor(Faded)
         controls.forEach { it.isEnabled = false }
-        val op = if (existing) "unlock" else "create"
-        request(json("op" to op, "password" to secret), {
+        request(json("op" to "unlock", "password" to secret), {
             controls.forEach { it.isEnabled = true }
             hint.text = it
             hint.setTextColor(Danger)
-        }) { reply ->
+        }) {
             password.text.clear()
-            if (existing) loginComplete() else {
-                invalidateBiometric()
-                val recovery = reply.str("recoveryCode")
-                scheduleIdleLock()
-                showDialog(AlertDialog.Builder(this).setTitle("保存离线恢复码")
-                    .setMessage("$recovery\n\n请抄下恢复码并与设备分开保管。它能重设主密码，无法代替单篇笔记密码。")
-                    .setCancelable(false)
-                    .setPositiveButton("已保存，开始写作") { _, _ -> loginComplete() })
-            }
+            loginComplete()
         }
     }
     password.setOnEditorActionListener { _, action, _ ->
@@ -152,10 +160,10 @@ internal fun MainActivity.renderLogin(existing: Boolean) {
 private fun MainActivity.recoverPassword() {
     val panel = column(20)
     val code = field("离线恢复码", secret = true)
-    val first = field("新主密码", secret = true)
-    val repeat = field("再次输入新主密码", secret = true)
+    val first = field("新库密码", secret = true)
+    val repeat = field("再次输入新库密码", secret = true)
     val error = text("", 14, Danger)
-    panel.add(text("验证恢复码后重设本机主密码。原有单篇密码保持不变。", 14, Faded))
+    panel.add(text("验证恢复码后重设本机库密码。原有单篇密码保持不变。", 14, Faded))
     listOf(code, first, repeat).forEach { panel.gap(); panel.add(it) }
     panel.add(error)
     val dialog = showDialog(AlertDialog.Builder(this).setTitle("使用离线恢复码")

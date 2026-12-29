@@ -18,7 +18,7 @@ internal fun MainActivity.saveArchive(plaintext: Boolean) {
         "可读取的正文、表格和附件将以明文写入 ZIP。单独加锁的内容会跳过。" +
             "能访问目标文件的人也能读取其中的数据，请选用可信位置。"
     } else {
-        "备份包含历史版本和加密内容。请另外保管主密码和单篇密码，确保新设备可以恢复。"
+        "备份包含历史版本和加密内容。请另外保管库密码和单篇密码，确保新设备可以恢复。"
     }
     showDialog(AlertDialog.Builder(this).setTitle(title).setMessage(warning)
         .setNegativeButton("取消", null)
@@ -88,13 +88,13 @@ private fun exportSummary(report: JSONObject): String = buildString {
 }.trimEnd()
 
 internal fun MainActivity.showRestore() {
-    val options = arrayOf("用主密码恢复加密备份", "用恢复码恢复加密备份", "从已有 S3 仓库恢复")
+    val options = arrayOf("用库密码恢复加密备份", "用恢复码恢复加密备份", "从已有 S3 仓库恢复")
     showDialog(AlertDialog.Builder(this)
         .setTitle("在此设备恢复笔记库")
         .setItems(options) { _, index ->
             if (index == 2) showSyncConfig(JSONObject(), restoring = true)
             else chooseFile("*/*") { uri ->
-                if (index == 0) promptPassword("输入备份创建时的主密码") {
+                if (index == 0) promptPassword("输入备份创建时的库密码") {
                     restoreBackup(uri, json("password" to it))
                 } else recoveryCredentials(uri)
             }
@@ -104,10 +104,10 @@ internal fun MainActivity.showRestore() {
 
 private fun MainActivity.recoveryCredentials(uri: Uri) {
     val code = field("备份对应的离线恢复码", secret = true)
-    val password = field("设置新主密码，至少 8 个字符", secret = true)
-    val repeat = field("再次输入新主密码", secret = true)
+    val password = field("设置新库密码，至少 8 个字符", secret = true)
+    val repeat = field("再次输入新库密码", secret = true)
     val form = column(20).apply {
-        add(text("这会为新库设置主密码。单独加锁的笔记仍需原来的单篇密码。", 14, Faded))
+        add(text("这会为新库设置库密码。单独加锁的笔记仍需原来的单篇密码。", 14, Faded))
         gap()
         add(code)
         gap()
@@ -136,7 +136,9 @@ private fun MainActivity.recoveryCredentials(uri: Uri) {
 
 private fun MainActivity.restoreBackup(uri: Uri, credentials: JSONObject) {
     val active = activeCheck()
-    transfer("正在校验并恢复备份", "恢复未完成，请检查备份、解锁信息及剩余空间。原文件已保留。", {
+    val progress = showDialog(AlertDialog.Builder(this).setTitle("正在校验并恢复备份")
+        .setMessage("请保持应用在前台。").setCancelable(false))
+    restoreEmpty({ restore ->
         check(active())
         require(uri.scheme == ContentResolver.SCHEME_CONTENT)
         withTransferCache(cacheDir) { work ->
@@ -152,13 +154,14 @@ private fun MainActivity.restoreBackup(uri: Uri, credentials: JSONObject) {
                 stageBackup(guarded, target)
             }
             check(active())
-            invokeCore(credentials.put("op", "restoreBackup").put("path", target.path))
+            restore(credentials.put("op", "restoreBackup").put("path", target.path))
         }
-    }) { status ->
-        if (status.optBoolean("unlocked")) {
-            toast("备份已恢复")
-            loginComplete()
-        } else toast("恢复后请用主密码解锁")
+    }, {
+        progress.dismiss()
+        toast("恢复未完成，请检查备份和剩余空间。原文件已保留。")
+    }) {
+        progress.dismiss()
+        toast("备份已恢复")
     }
 }
 

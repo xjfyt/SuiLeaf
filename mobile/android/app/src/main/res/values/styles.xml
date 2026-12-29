@@ -11,7 +11,7 @@
         <item name="android:windowActionModeOverlay">true</item>
         <item name="android:forceDarkAllowed">false</item>
     </style>
-    <style name="SuiLeafAbyss" parent="android:style/Theme.Material.NoActionBar">
+    <style name="SuiLeafDark" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:windowBackground">#000C18</item>
         <item name="android:colorAccent">#409FFF</item>
         <item name="android:colorPrimary">#409FFF</item>

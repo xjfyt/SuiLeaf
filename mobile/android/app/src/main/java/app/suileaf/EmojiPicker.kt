@@ -97,9 +97,20 @@ internal fun MainActivity.pickNoteIcon(current: String, onSelect: (String) -> Un
     })
     panel.gap(8)
     val tabs = row()
+    val highlight = View(this).apply {
+        background = surface(Mist, 22)
+        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        visibility = View.INVISIBLE
+    }
+    val track = FrameLayout(this).apply {
+        background = glass(24)
+        // Absolute left matches target.left, including with an RTL system layout.
+        addView(highlight, FrameLayout.LayoutParams(0, 0, Gravity.LEFT or Gravity.CENTER_VERTICAL))
+        addView(tabs, FrameLayout.LayoutParams(-2, -2))
+    }
     val scroll = HorizontalScrollView(this).apply {
         isHorizontalScrollBarEnabled = false
-        addView(tabs)
+        addView(track)
     }
     panel.add(scroll)
     val cells = EmojiCells(this, current)
@@ -158,7 +169,11 @@ internal fun MainActivity.pickNoteIcon(current: String, onSelect: (String) -> Un
             return@worker
         }
         message.text = "没有匹配的图标"
-        fun refresh() {
+        fun positionSelection(glide: Boolean) {
+            val target = tabs.getChildAt(data.categories.indexOf(selected)) ?: return
+            highlight.placeHighlight(target, tabs, glide)
+        }
+        fun refresh(changeCategory: Boolean = false) {
             val query = input.text.toString().trim()
             clear.visibility = if (input.text.isEmpty()) View.GONE else View.VISIBLE
             scroll.visibility = if (query.isEmpty()) View.VISIBLE else View.GONE
@@ -167,17 +182,26 @@ internal fun MainActivity.pickNoteIcon(current: String, onSelect: (String) -> Un
                 val chosen = data.categories[index] == selected
                 control.isSelected = chosen
                 control.setTextColor(if (chosen) Pine else Faded)
-                control.background = if (chosen) surface(Mist, 22) else listFeedback(22)
+            }
+            if (changeCategory) {
+                positionSelection(true)
+                grid.enterMotion(writing = true)
             }
             cells.entries = data.search(selected, query)
             grid.setSelection(0)
         }
         for (category in data.categories) {
             tabs.add(button(category) {
-                selected = category
-                refresh()
+                if (category != selected) {
+                    selected = category
+                    refresh(changeCategory = true)
+                }
+            }.apply {
+                elevation = 0f
+                background = listFeedback(22)
             })
         }
+        tabs.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> positionSelection(false) }
         input.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit

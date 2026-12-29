@@ -127,7 +127,7 @@ internal fun MainActivity.renderNotes() {
 
     lateinit var reload: () -> Unit
     lateinit var editBook: (View?, String, String, String) -> Unit
-    fun drawItems() {
+    fun drawItems(toggled: Int = -1) {
         items.removeAllViews()
         val index = outline
         val tree = index != null
@@ -185,7 +185,7 @@ internal fun MainActivity.renderNotes() {
                         val arrow = iconButton("right", if (open) "收起 $name" else "展开 $name") {}
                         arrow.apply {
                             background = null
-                            rotation = if (open) 90f else 0f
+                            turnDisclosure(open, position == toggled)
                             isClickable = false
                             isFocusable = false
                             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
@@ -217,7 +217,7 @@ internal fun MainActivity.renderNotes() {
                                 expanded.add(current)
                                 path = current
                             }
-                            drawItems()
+                            drawItems(position)
                         }
                     }
                     items.add(folder)
@@ -230,9 +230,9 @@ internal fun MainActivity.renderNotes() {
                     } else {
                         val id = item.str("id")
                         val row = directoryEntry(item, naming, indent, tree, id == selectedNote,
-                            index?.hasChildren(line.index) == true, id in documents, {
+                            index?.hasChildren(line.index) == true, id in documents, position == toggled, {
                                 if (!documents.add(id)) documents.remove(id)
-                                drawItems()
+                                drawItems(position)
                             }, {
                                 val start = version
                                 editDirectoryIcon(item) {
@@ -261,6 +261,7 @@ internal fun MainActivity.renderNotes() {
             }
             if (position == focus) {
                 val target = items.getChildAt(items.childCount - 1)
+                target.enterMotion(writing = true)
                 target.post {
                     if (target.isAttachedToWindow) {
                         target.requestRectangleOnScreen(Rect(0, 0, target.width, target.height))
@@ -407,7 +408,7 @@ internal fun MainActivity.renderNotes() {
 
 private fun MainActivity.directoryEntry(
     item: JSONObject, naming: DirectoryNames, indent: Int, tree: Boolean, selected: Boolean, hasChildren: Boolean,
-    expanded: Boolean, toggle: () -> Unit, changeIcon: () -> Unit
+    expanded: Boolean, toggled: Boolean, toggle: () -> Unit, changeIcon: () -> Unit
 ): LinearLayout {
     val table = item.str("kind") == "table"
     val id = item.str("id")
@@ -429,7 +430,7 @@ private fun MainActivity.directoryEntry(
             val label = if (expanded) "收起 $title" else "展开 $title"
             addView(iconButton("right", label) { if (naming.ready()) toggle() }.apply {
                 background = listFeedback(18)
-                rotation = if (expanded) 90f else 0f
+                turnDisclosure(expanded, toggled)
             }, dp(36), dp(36))
         } else if (tree) gap(36)
         val iconView = if (emoji.isEmpty()) iconButton(icon, "更换图标") { if (naming.ready()) changeIcon() }

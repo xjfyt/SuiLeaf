@@ -85,18 +85,17 @@ private fun MainActivity.configureButton(
         )
         setPadding(dp(14), dp(8), dp(14), dp(8))
         softShadow(if (primary) 3f else 1f)
-        pressMotion()
         setOnClickListener { action() }
     }
 
 internal fun MainActivity.button(label: String, primary: Boolean = false, action: () -> Unit): Button =
-    configureButton(Button(this), label, primary, action)
+    configureButton(GlassButton(this), label, primary, action)
 
 internal fun MainActivity.iconButton(
     icon: String, description: String, primary: Boolean = false, action: () -> Unit
 ): Button {
     val glyph = lineIcon(icon, 21, if (primary) OnAccent else Pine)
-    val control = object : Button(this) {
+    val control = object : GlassButton(this) {
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val state = canvas.save()

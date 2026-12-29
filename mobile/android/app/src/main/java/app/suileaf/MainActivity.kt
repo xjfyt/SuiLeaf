@@ -1,6 +1,5 @@
 package app.suileaf
 
-import android.animation.ValueAnimator
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
@@ -18,7 +17,6 @@ import android.view.View
 import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.view.WindowManager
-import android.view.animation.DecelerateInterpolator
 import android.view.inputmethod.InputMethodManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -55,8 +53,18 @@ class MainActivity : Activity() {
     private var location: WritingLocation = WritingLocation.Blank()
     private var appearancePending = false
     private var changingAppearance = false
+    private var restoringEmpty = false
     private var returnPage: (() -> Unit)? = null
     private var editing = false
+    private var privateEditing = false
+    private var pendingLockedStatus: JSONObject? = null
+    private var manuallyLocked = false
+    private var opening = false
+    private var promptOnce = true
+    private var authPendingStop = false
+    internal var access = VaultAccess(json())
+        private set
+    internal val authForeground get() = resumed
     private var resumed = false
     private var session = false
     private var tickScheduled = false
@@ -76,7 +84,8 @@ class MainActivity : Activity() {
     var onRepaint: (() -> Unit)? = null
     var onClearConflict: (() -> Unit)? = null
     var statusObserver: ((JSONObject) -> Unit)? = null
-    val biometricEnabled: Boolean get() = biometrics.enabled
+    val biometricEnabled get() = biometrics.enabled
+    val legacyBiometric get() = biometrics.legacyOnly
     fun today(): String = LocalDate.now().toString()
 
     private val autoLock = Runnable { closeSession() }
@@ -129,7 +138,7 @@ class MainActivity : Activity() {
 
     private fun applyPalette(selected: Appearance) {
         palette = selected
-        setTheme(if (darkMode) R.style.SuiLeafAbyss else R.style.SuiLeaf)
+        setTheme(if (darkMode) R.style.SuiLeafDark else R.style.SuiLeaf)
         val light = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
             WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
         window.insetsController?.setSystemBarsAppearance(if (darkMode) 0 else light, light)
@@ -170,7 +179,7 @@ class MainActivity : Activity() {
     }
 
     private fun initialize() {
-        page("正在打开笔记库…")
+        replaceContent(column())
         worker({
             val cleaned = runCatching { cleanupTransferCache(cacheDir) }.isSuccess
             decodeReply(NativeBridge.open(vaultDir.absolutePath))
@@ -183,19 +192,14 @@ class MainActivity : Activity() {
             ready = true
             applyPreferences(it.getJSONObject("appearance"))
             if (!it.optBoolean("cacheOk")) toast("上次传输缓存未能清理，请检查本机空间并重新打开。")
-            renderLogin(it.optBoolean("exists"))
+            displayAccess(it)
         }
     }
 
     fun replaceContent(view: View) {
         body.removeAllViews()
         body.addView(view, FrameLayout.LayoutParams(-1, -1))
-        if (session && !editing && ValueAnimator.areAnimatorsEnabled()) {
-            view.alpha = .60f
-            view.translationY = dp(5).toFloat()
-            view.animate().alpha(1f).translationY(0f).setDuration(160L)
-                .setInterpolator(DecelerateInterpolator()).start()
-        }
+        if (session) view.enterMotion(writing = editing)
     }
 
     fun toast(message: String) {
@@ -283,19 +287,19 @@ class MainActivity : Activity() {
     fun savedLocally() = scheduleTick(2_500)
 
     private fun scheduleTick(delay: Long) {
-        if (!session || !resumed) return
+        if (!session || !resumed || restoringEmpty) return
         if (tickScheduled) main.removeCallbacks(periodic)
         tickScheduled = true
         main.postDelayed(periodic, delay)
     }
 
     private fun tick() {
-        if (!session || !resumed) return
+        if (!session || !resumed || restoringEmpty) return
         request(json("op" to "tick"), {
             setupLabel = "设置 · 同步状态未确认"
             scheduleTick(30_000)
         }) { status ->
-            if (!status.optBoolean("unlocked")) return@request closeSession()
+            if (!refreshAccess(status)) return@request closeSession()
             val syncing = status.optBoolean("syncing")
             val count = status.optInt("conflicts")
             setupLabel = when {
@@ -319,6 +323,7 @@ class MainActivity : Activity() {
         onRepaint = null
         statusObserver = null
         editing = false
+        privateEditing = false
         returnPage = null
         callback = null
         if (appearancePending) {
@@ -340,7 +345,7 @@ class MainActivity : Activity() {
     }
 
     private fun navigate(action: () -> Unit) {
-        if (!session || changingAppearance) return
+        if (!session || changingAppearance || restoringEmpty) return
         val check = activeCheck()
         val leave = onLeave
         if (leave == null) action() else leave { if (check()) action() }
@@ -394,6 +399,8 @@ class MainActivity : Activity() {
     ) = navigate {
         resetScreen()
         editing = true
+        privateEditing = password != null || note.optBoolean("locked")
+        if (privateEditing) scheduleIdleLock()
         location = WritingLocation.capture(
             note.str("id"), note.str("path"), note.str("date"),
             isProtected = password != null || note.optBoolean("locked"), placement = placement
@@ -414,7 +421,7 @@ class MainActivity : Activity() {
 
     fun back() {
         if (!session) finish()
-        else if (changingAppearance) return
+        else if (changingAppearance || restoringEmpty) return
         else if (!editing) resumeWriting()
         else openDirectory()
     }
@@ -428,10 +435,16 @@ class MainActivity : Activity() {
     @Deprecated("Android 11–12 system back dispatch")
     override fun onBackPressed() = systemBack()
 
-    fun lock() = navigate { closeSession() }
+    fun lock() = navigate {
+        manuallyLocked = true
+        closeSession()
+    }
 
     private fun closeSession() {
         if (!ready) return
+        opening = false
+        pendingLockedStatus = null
+        authPendingStop = false
         main.removeCallbacks(autoLock)
         main.removeCallbacks(periodic)
         tickScheduled = false
@@ -441,6 +454,7 @@ class MainActivity : Activity() {
         vaultId = ""
         location = WritingLocation.Blank()
         changingAppearance = false
+        restoringEmpty = false
         setupLabel = "设置"
         page("正在锁定…")
         worker({
@@ -448,45 +462,149 @@ class MainActivity : Activity() {
                 .put("appearance", invokeCore(json("op" to "appearance")))
         }, { page("锁定未完成", "请彻底退出应用并重新打开。") }) {
             applyPreferences(it.getJSONObject("appearance"))
-            renderLogin(it.optBoolean("exists"))
+            displayAccess(it)
         }
     }
 
-    fun loginComplete() {
-        request(json("op" to "status")) { result ->
-            if (!result.optBoolean("unlocked")) return@request closeSession()
-            vaultId = result.str("vaultId")
-            session = true
-            onUserInteraction()
-            goEditor(json())
-            recallDraft()
-            if (deferredNotice) {
-                deferredNotice = false
-                toast("上次保存未完成，请核对最新版本。")
+    private fun displayAccess(status: JSONObject, attempted: Boolean = false) {
+        if (!resumed) {
+            if (status.optBoolean("unlocked")) closeSession()
+            else pendingLockedStatus = status
+            return
+        }
+        access = VaultAccess(status)
+        vaultId = access.vaultId
+        when (access.route(manuallyLocked, attempted)) {
+            VaultAccess.Route.OPEN_LOCAL -> openLocal()
+            VaultAccess.Route.CONTINUE -> renderContinue()
+            VaultAccess.Route.UNLOCK -> renderLogin()
+            VaultAccess.Route.EDITOR -> beginWriting()
+        }
+    }
+
+    internal fun openLocal() {
+        if (session || !resumed || opening) return
+        opening = true
+        request(json("op" to "openLocal"), { message ->
+            opening = false
+            val retry = page("暂时无法打开笔记库", message)
+            retry.add(button("重试") { openLocal() })
+            if (access.exists && access.hasPassword) {
+                retry.add(button("使用库密码") { renderLogin() })
             }
+        }) { status ->
+            opening = false
+            displayAccess(status, attempted = true)
         }
     }
 
-    fun enableBiometric() {
-        promptPassword("确认当前主密码") { password ->
-            request(json("op" to "verifyPassword", "password" to password)) {
-                biometrics.enroll(password) { goSettings() }
-            }
+    internal fun refreshAccess(status: JSONObject): Boolean {
+        val next = VaultAccess(status)
+        if (!session || !next.unlocked || next.vaultId != vaultId) return false
+        access = next
+        return true
+    }
+
+    internal fun loginComplete() {
+        request(json("op" to "status"), { closeSession() }) { status ->
+            if (!VaultAccess(status).unlocked) closeSession()
+            else displayAccess(status)
         }
     }
 
-    fun disableBiometric() {
-        if (!biometrics.disable()) toast("未能清除全部凭据，请重试。")
+    private fun beginWriting() {
+        if (!access.unlocked || !resumed) return closeSession()
+        manuallyLocked = false
+        promptOnce = true
+        session = true
+        onUserInteraction()
+        goEditor(json())
+        recallDraft()
+        if (deferredNotice) {
+            deferredNotice = false
+            toast("上次保存未完成，请核对最新版本。")
+        }
+    }
+
+    private fun authFailed(message: String) {
+        if (!resumed || authPendingStop) closeSession() else toast(message)
+    }
+
+    internal fun enrollSystem(password: String) {
+        if (!session || !resumed || !access.systemEligible) return
+        biometrics.enroll(password, ::authFailed) {
+            if (session && resumed) goSettings()
+        }
+    }
+
+    internal fun disableBiometric() {
+        invalidateBiometric()
         goSettings()
     }
 
-    fun biometricLogin() {
-        biometrics.unlock { password ->
-            request(json("op" to "unlock", "password" to password)) { loginComplete() }
+    internal fun biometricLogin(automatic: Boolean = false) {
+        if (automatic && (!promptOnce || manuallyLocked)) return
+        if (session || !resumed || !access.systemEligible || biometrics.authenticating) return
+        promptOnce = false
+        biometrics.unlock(::authFailed) { password ->
+            request(json("op" to "unlock", "password" to password), {
+                toast("系统凭据无法打开此库，请改用库密码。")
+            }) { loginComplete() }
         }
     }
 
-    fun invalidateBiometric() { biometrics.disable() }
+    internal fun invalidateBiometric() {
+        if (biometrics.enabled && !biometrics.disable()) toast("本机认证凭据未完全移除，请重新检查设置。")
+    }
+
+    // Leave the empty library in place until the user has supplied a complete restore request.
+    // On a late failure, re-read the actual vault state instead of reusing the old session.
+    internal fun restoreEmpty(
+        stage: ((JSONObject) -> JSONObject) -> JSONObject,
+        failed: (String) -> Unit,
+        done: () -> Unit
+    ) {
+        if (restoringEmpty || !session || !access.canRestore) {
+            failed("仅支持还原到空白的本机笔记库。")
+            return
+        }
+        val current = activeCheck()
+        val expected = access
+        restoringEmpty = true
+        main.removeCallbacks(periodic)
+        tickScheduled = false
+        worker({
+            stage { command ->
+                require(command.str("op") in setOf("restoreBackup", "bootstrap"))
+                val live = VaultAccess(invokeCore(json("op" to "status")))
+                check(current() && expected.sameRestoreTarget(live))
+                invokeCore(json("op" to "prepareRestore", "vaultId" to expected.vaultId))
+                check(current())
+                invokeCore(command)
+            }
+        }, { message ->
+            // prepareRestore can fail before or after closing the original vault.
+            request(json("op" to "status"), {
+                manuallyLocked = true
+                closeSession()
+                toast("无法确认当前笔记库，已关闭原会话。请重新检查。")
+            }) { status ->
+                if (expected.sameRestoreTarget(VaultAccess(status)) && refreshAccess(status)) {
+                    restoringEmpty = false
+                    scheduleTick(500)
+                    failed(message)
+                } else {
+                    closeSession()
+                    toast("恢复未完成，已关闭原会话。请检查备份和密码。")
+                }
+            }
+        }) { status ->
+            restoringEmpty = false
+            invalidateBiometric()
+            done()
+            if (VaultAccess(status).unlocked) displayAccess(status) else closeSession()
+        }
+    }
 
     fun pickDocument(intent: Intent, result: (Uri) -> Unit) {
         if (callback != null) return
@@ -524,7 +642,7 @@ class MainActivity : Activity() {
 
     fun scheduleIdleLock() {
         main.removeCallbacks(autoLock)
-        main.postDelayed(autoLock, INACTIVE_TIMEOUT)
+        if (access.idleTimeout(privateEditing)) main.postDelayed(autoLock, INACTIVE_TIMEOUT)
     }
 
     override fun onUserInteraction() {
@@ -535,6 +653,12 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        biometrics.onResume()
+        authPendingStop = false
+        pendingLockedStatus?.let {
+            pendingLockedStatus = null
+            displayAccess(it)
+        }
         cover.visibility = View.GONE
         body.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
         if (!monitorActive) {
@@ -560,12 +684,15 @@ class MainActivity : Activity() {
     }
 
     override fun onStop() {
-        if (callback == null) closeSession()
+        if (biometrics.authenticating) {
+            // System credential UI can pause and stop this Activity on some devices.
+            authPendingStop = true
+        } else if (callback == null) closeSession()
         super.onStop()
     }
 
     override fun onDestroy() {
-        if (callback != null) closeSession()
+        if (callback != null || authPendingStop) closeSession()
         main.removeCallbacksAndMessages(null)
         resetScreen()
         super.onDestroy()

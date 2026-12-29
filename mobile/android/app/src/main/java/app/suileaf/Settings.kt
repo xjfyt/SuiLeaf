@@ -94,7 +94,7 @@ internal fun MainActivity.renderSettings() {
         }
     }
     val modeRow = appearanceRow("主题", "eye", appearanceMode,
-        mapOf("system" to "跟随系统", "light" to "浅色", "abyss" to "深色 Abyss")
+        mapOf("system" to "跟随系统", "light" to "浅色", "abyss" to "深色")
     ) { updateAppearance(it, appearanceAccent) }
     val accentRow = appearanceRow("强调色", "edit", appearanceAccent,
         mapOf("blue" to "蓝色", "teal" to "青色", "violet" to "紫色", "rose" to "玫红")
@@ -110,7 +110,9 @@ internal fun MainActivity.renderSettings() {
     }
     val conflicts = settingRow("核对冲突", "link") { showConflicts() }
     val configure = settingRow("设置 S3", "cloud") {
-        request(json("op" to "syncConfig")) { showSyncConfig(it) }
+        withVaultPassword("S3 同步") {
+            request(json("op" to "syncConfig")) { showSyncConfig(it) }
+        }
     }
     val sync = settingRow("立即同步", "sync", disclosure = false) {
         request(json("op" to "sync")) { status -> statusObserver?.invoke(status) }
@@ -134,15 +136,33 @@ internal fun MainActivity.renderSettings() {
         add(error)
     }
     settingsGroup(body, "同步", statusInfo, configure, sync, conflicts, unlink)
-    val backup = settingRow("保存加密备份", "download") { saveArchive(false) }
-    val export = settingRow("导出明文 ZIP", "upload") { saveArchive(true) }
-    settingsGroup(body, "备份与导出", backup, export,
-        description = "加密备份可在新设备上恢复。明文 ZIP 可直接阅读，请妥善保管。")
-    val biometric = settingRow(if (biometricEnabled) "关闭生物识别" else "开启生物识别", "fingerprint") {
-        if (biometricEnabled) disableBiometric() else enableBiometric()
+    val backup = settingRow("保存加密备份", "download") {
+        withVaultPassword("加密备份") { saveArchive(false) }
     }
-    settingsGroup(body, "隐私保护", biometric, settingRow("立即锁定", "lock", disclosure = false) { lock() },
-        description = "生物识别仅用于本机解锁。独立加锁的笔记仍需单篇密码。")
+    val export = settingRow("导出明文 ZIP", "upload") { saveArchive(true) }
+    val restore = settingRow("从备份或 S3 恢复", "folder") { showRestore() }
+    restore.visibility = View.GONE
+    settingsGroup(body, "备份与导出", backup, restore, export,
+        description = "加密备份可在新设备上恢复。明文 ZIP 可直接阅读，请妥善保管。")
+    val pass = settingRow("设置库密码", "lock") { setVaultPassword() }
+    val local = settingRow("本机免密", "eye") { toggleLocalOpening() }
+    val biometric = settingRow("系统认证", "fingerprint") { toggleSystemUnlock() }
+    val lockNow = settingRow("立即锁定", "shield", disclosure = false) { lock() }
+    fun updateAccess() {
+        pass.text = if (access.hasPassword) "更改库密码" else "设置库密码"
+        local.visibility = if (access.hasPassword) View.VISIBLE else View.GONE
+        local.text = if (access.autoOpen) "关闭本机免密" else "开启本机免密"
+        biometric.text = when {
+            !biometricEnabled || !access.systemEligible -> "开启系统认证"
+            legacyBiometric -> "关闭生物识别"
+            else -> "关闭系统认证"
+        }
+        lockNow.text = if (access.autoOpen) "暂时遮挡" else "立即锁定"
+        restore.visibility = if (access.canRestore) View.VISIBLE else View.GONE
+    }
+    updateAccess()
+    settingsGroup(body, "隐私保护", pass, biometric, local, lockNow,
+        description = "系统认证可用指纹、面容或锁屏凭据。单篇密码单独保管。")
     body.gap(16)
 
     statusObserver = { status ->
@@ -173,13 +193,15 @@ internal fun MainActivity.renderSettings() {
         conflicts.text = "核对 $count 个冲突"
         configure.text = if (configured) "编辑 S3 连接" else "设置 S3"
         sync.text = if (running) "正在同步" else "立即同步"
-        for (action in listOf(sync, backup, export, conflicts, configure, unlink)) {
+        for (action in listOf(sync, backup, export, conflicts, configure, unlink, restore, pass, local, biometric)) {
             action.isEnabled = !running
             action.alpha = if (running) 0.58f else 1f
         }
-        biometric.text = if (biometricEnabled) "关闭生物识别" else "开启生物识别"
+        updateAccess()
     }
-    request(json("op" to "status")) { statusObserver?.invoke(it) }
+    request(json("op" to "status")) {
+        if (refreshAccess(it)) statusObserver?.invoke(it) else lock()
+    }
 }
 
 private fun formatInstant(raw: String): String = runCatching {
@@ -210,7 +232,7 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
         buttonTintList = ColorStateList.valueOf(Pine)
         panel.add(this)
     }
-    val note = if (restoring) "请填写已有云端库的连接信息和建库时的主密码。"
+    val note = if (restoring) "请填写已有云端库的连接信息和建库时的库密码。"
         else "请为笔记库单独设置路径。连接凭据仅存于本机加密库。"
     panel.add(text(note, 14, Ink).apply {
         background = glass(17)
@@ -226,7 +248,7 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
     }
     val access = input("访问密钥 ID", "Access Key", secret = true)
     val secret = input("访问密钥", "Secret Key", secret = true)
-    val password = if (restoring) input("库密码", "已有云端库的主密码", secret = true) else null
+    val password = if (restoring) input("库密码", "已有云端库的库密码", secret = true) else null
     val pathStyle = check("用路径指定存储桶", current.optBoolean("pathStyle", true))
     val auto = check("在前台自动同步", current.optBoolean("autoSync", false))
     if (!restoring) panel.add(text("连接测试会在指定路径写入临时对象，确认并发写入保护。", 13, Faded))
@@ -276,7 +298,7 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
             test -> json("op" to "probe", "config" to config)
             restoring -> {
                 if (password == null || password.text.isEmpty()) {
-                    toast("请填写主密码")
+                    toast("请填写库密码")
                     return
                 }
                 json("op" to "bootstrap", "config" to config, "password" to password.text.toString())
@@ -289,6 +311,13 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
             else -> "正在保存…"
         }
         busy(true)
+        if (restoring) {
+            restoreEmpty({ restore -> restore(input) }, { message ->
+                busy(false)
+                status.text = message
+            }) { d.dismiss() }
+            return
+        }
         request(input, { message ->
             busy(false)
             status.text = message
@@ -300,8 +329,7 @@ internal fun MainActivity.showSyncConfig(current: JSONObject, restoring: Boolean
                 toast(status.text.toString())
             } else {
                 d.dismiss()
-                if (restoring && response.optBoolean("unlocked")) loginComplete()
-                else statusObserver?.invoke(response)
+                statusObserver?.invoke(response)
             }
         }
     }

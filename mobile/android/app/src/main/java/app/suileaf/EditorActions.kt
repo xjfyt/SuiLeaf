@@ -28,7 +28,7 @@ internal fun MainActivity.noteAction(
                     add(text("单篇密码只保护正文中的引用。解锁资料库后，仍可从其他入口访问原表。需要一起保密的内容请写在正文或普通 Markdown 表格中。", 14))
                     gap(14)
                 }
-                add(text("单篇密码独立于主密码，遗忘后可能无法找回。旧备份中的原文不会随之改变。", 14, Faded))
+                add(text("单篇密码独立于库密码，遗忘后可能无法找回。旧备份中的原文不会随之改变。", 14, Faded))
                 gap(14)
                 add(first)
                 gap()
