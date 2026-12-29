@@ -1,0 +1,516 @@
+package app.suileaf
+
+import android.app.AlertDialog
+import android.content.res.ColorStateList
+import android.graphics.Outline
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputConnectionWrapper
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.HorizontalScrollView
+import android.widget.PopupMenu
+import android.widget.ScrollView
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** The last committed value survives a lock occurring in the middle of Pinyin composition. */
+private class JournalInput(host: MainActivity, initial: String, heading: Boolean) : EditText(host) {
+    var changed: () -> Unit = {}
+    var committed = initial
+        private set
+    private var preparing = false
+    val composing get() = preparing || BaseInputConnection.getComposingSpanStart(text) >= 0
+
+    init {
+        isSaveEnabled = false
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO
+        background = null
+        setPadding(host.dp(7), host.dp(6), host.dp(7), host.dp(6))
+        setTextColor(Ink)
+        setHintTextColor(Faded)
+        highlightColor = tint(Pine, 50)
+        textSize = if (heading) 26f else 17f
+        isAccessibilityHeading = heading
+        gravity = Gravity.START or Gravity.TOP
+        inputType = InputType.TYPE_CLASS_TEXT or if (heading) 0 else InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        if (heading) {
+            setSingleLine(true)
+            setTypeface(typeface, Typeface.BOLD)
+        } else setLineSpacing(host.dp(5).toFloat(), 1.16f)
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING or
+            (if (heading) EditorInfo.IME_ACTION_NEXT else EditorInfo.IME_ACTION_NONE)
+        setText(initial)
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) { updateCommitted() }
+        })
+    }
+
+    fun updateCommitted() {
+        if (composing || committed.contentEquals(text)) return
+        committed = text.toString()
+        changed()
+    }
+
+    override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
+        val input = super.onCreateInputConnection(info) ?: return null
+        return object : InputConnectionWrapper(input, false) {
+            override fun setComposingText(value: CharSequence?, cursor: Int): Boolean {
+                preparing = true
+                return try { super.setComposingText(value, cursor) } finally { preparing = false }
+            }
+            override fun finishComposingText(): Boolean =
+                super.finishComposingText().also { updateCommitted() }
+
+            override fun commitText(value: CharSequence?, cursor: Int): Boolean =
+                super.commitText(value, cursor).also { updateCommitted() }
+        }
+    }
+}
+
+private val metadata = listOf("id", "rev", "locked", "deleted", "conflict", "kind", "updatedAt")
+
+fun MainActivity.renderEditor(note: JSONObject, password: String?) {
+    val pageCurrent = activeCheck()
+    val privateNote = password != null || note.optBoolean("locked")
+    val heading = JournalInput(this, note.str("title"), true).apply { hint = "标题" }
+    val body = JournalInput(this, note.str("body"), false).apply { hint = "写下此刻的想法…" }
+    val tables = if (privateNote) null else TableComponents(this) { body.committed }
+    val day = note.str("date")
+    val status = text(if (note.has("rev")) "已保存到本机" else "输入后自动保存", 12, Faded).apply {
+        gravity = Gravity.START
+        includeFontPadding = false
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+    }
+    val preview = text("", 17).apply {
+        isSaveEnabled = false
+        setTextIsSelectable(true)
+        setPadding(dp(7), dp(6), dp(7), dp(6))
+        setLineSpacing(dp(5).toFloat(), 1.16f)
+    }
+    val previewPane = ScrollView(this).apply { addView(preview); visibility = View.GONE }
+    val toolbar = row()
+    // Clip the entire scrolling strip to one capsule. The border and shadow stay
+    // fixed as its individual controls move beneath the rounded ends.
+    val tools = HorizontalScrollView(this).apply {
+        background = glass(radius = 28)
+        setPadding(dp(4), dp(3), dp(4), dp(3))
+        elevation = dp(3).toFloat()
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, view.height / 2f)
+                outline.alpha = 0.38f
+            }
+        }
+        clipToOutline = true
+        isHorizontalScrollBarEnabled = false
+        isHorizontalFadingEdgeEnabled = true
+        setFadingEdgeLength(dp(12))
+        addView(toolbar)
+    }
+    val tags = note.optJSONArray("tags")?.let { array ->
+        MutableList(array.length()) { i -> array.optString(i) }
+    } ?: mutableListOf()
+    var favorite = note.optBoolean("favorite")
+    val base = JSONObject(note.toString()).apply { metadata.forEach { remove(it) } }
+    var id = note.str("id").takeIf { it.isNotBlank() }
+    var rev = note.str("rev").takeIf { it.isNotBlank() }
+    fun rememberCurrent() {
+        if (!privateNote && rev != null && !note.optBoolean("conflict") && !note.optBoolean("deleted")) {
+            id?.let { rememberNote(it) }
+        }
+    }
+    val cursor = EditorRevision(id, rev)
+    val pending = Handler(Looper.getMainLooper())
+    var serial = 0L
+    var acknowledged = 0L
+    var waiting = false
+    var failure = false
+    var busy = false
+
+    fun canEdit(): Boolean {
+        if (!pageCurrent()) return false
+        if (busy) { toast("请等待当前操作结束"); return false }
+        if (heading.composing || body.composing) { toast("请先确认输入法候选词"); return false }
+        return true
+    }
+
+    fun snapshot(): JSONObject = JSONObject(base.toString())
+        .put("body", body.committed).put("title", heading.committed)
+        .put("tags", JSONArray(tags)).put("favorite", favorite)
+
+    // These fields belong to the serial worker. A background flush may already be
+    // queued while a previous save receipt still waits for the main thread.
+    var originalCreation = note.str("createdAt")
+    var copied = false
+    var locked = privateNote
+    fun persist(at: Long, data: JSONObject): JSONObject {
+        if (at > cursor.saved && !copied) {
+            if (originalCreation.isNotBlank()) data.put("createdAt", originalCreation)
+            val result = invokeCore(json("op" to "save", "kind" to "note",
+                "id" to cursor.id, "rev" to cursor.rev, "data" to data, "password" to password))
+            cursor.accept(at, result.getString("id"), result.getString("rev"))
+            originalCreation = result.str("createdAt", originalCreation)
+            locked = result.optBoolean("locked", true)
+        }
+        return json("id" to cursor.id, "rev" to cursor.rev, "locked" to locked,
+            "createdAt" to originalCreation)
+    }
+
+    fun flush(finish: (() -> Unit)? = null) {
+        if (!pageCurrent()) return
+        if (busy) { toast("请等待当前操作结束"); return }
+        if (finish != null && !canEdit()) return
+        if (serial == acknowledged) { finish?.invoke(); return }
+        if (waiting && finish == null) return
+        val at = serial
+        val data = snapshot()
+        waiting = true
+        status.text = "正在保存…"
+        status.setTextColor(Pine)
+        worker({ persist(at, data) }, { message ->
+            waiting = false
+            failure = true
+            status.text = "未保存 · 点此重试或另存"
+            status.setTextColor(Danger)
+            if (finish != null) toast(message)
+        }) { result ->
+            waiting = false
+            failure = false
+            id = result.getString("id")
+            rev = result.getString("rev")
+            result.str("createdAt").takeIf { it.isNotBlank() }?.let { base.put("createdAt", it) }
+            acknowledged = at
+            if (!result.optBoolean("locked", true)) rememberCurrent()
+            savedLocally()
+            if (at == serial) {
+                status.text = "已保存到本机"
+                status.setTextColor(Faded)
+                if (finish != null && canEdit()) finish()
+            } else flush(finish)
+        }
+    }
+
+    val saveTask = Runnable { flush() }
+    fun markChanged() {
+        if (!pageCurrent()) return
+        // IMEs may commit text without dispatching an Activity touch or key event.
+        onUserInteraction()
+        serial++
+        if (!failure) status.text = "有未保存的修改"
+        pending.removeCallbacks(saveTask)
+        pending.postDelayed(saveTask, 750)
+    }
+    body.changed = {
+        markChanged()
+        tables?.schedule()
+    }
+    heading.changed = ::markChanged
+
+    onLeave = { done ->
+        pending.removeCallbacks(saveTask)
+        flush(done)
+    }
+    onRepaint = {
+        if (!busy && !heading.composing && !body.composing && canEdit()) {
+            flush {
+                val current = snapshot().put("id", id).put("rev", rev).put("locked", privateNote)
+                goEditor(current, password)
+            }
+        }
+    }
+    onHide = {
+        heading.changed = {}
+        body.changed = {}
+        pending.removeCallbacks(saveTask)
+        val vault = vaultId
+        val at = serial
+        if (at != acknowledged) {
+            val data = snapshot()
+            saveOnHide {
+                try { persist(at, data) }
+                catch (error: Exception) {
+                    rememberEdit(vault, cursor.id, data, password)
+                    throw error
+                }
+            }
+        }
+    }
+
+    fun suspendEditing(value: Boolean) {
+        busy = value
+        heading.isEnabled = !value && body.visibility == View.VISIBLE
+        body.isEnabled = !value
+    }
+
+    status.setOnClickListener {
+        if (!canEdit()) return@setOnClickListener
+        if (!failure) { flush(); return@setOnClickListener }
+        showDialog(AlertDialog.Builder(this).setTitle("未能保存")
+            .setMessage("如其他设备已修改这篇笔记，可将当前编辑另存为副本，保留原版本。")
+            .setNegativeButton("继续编辑", null)
+            .setNeutralButton("重试") { _, _ -> flush() }
+            .setPositiveButton("另存副本") { _, _ ->
+                pending.removeCallbacks(saveTask)
+                suspendEditing(true)
+                val copy = snapshot().put("title", "副本 · " + heading.committed)
+                worker({
+                    cursor.id?.let { source ->
+                        // An intervening protection change must not become a plain-text copy.
+                        invokeCore(json("op" to "get", "id" to source, "password" to password))
+                    }
+                    invokeCore(json("op" to "save", "kind" to "note", "data" to copy,
+                        "password" to password)).also { copied = true }
+                }, { suspendEditing(false); toast(it) }) {
+                    suspendEditing(false)
+                    acknowledged = serial
+                    goEditor(it, password)
+                }
+            })
+    }
+
+    fun editTags() {
+        val input = field("用逗号分隔多个标签", tags.joinToString("，"))
+        showDialog(AlertDialog.Builder(this).setTitle("笔记标签").setIcon(lineIcon("tag"))
+            .setView(column(18).apply { add(input) })
+            .setNegativeButton("取消", null).setPositiveButton("保留") { _, _ ->
+                val values = input.text.toString().split(',', '，').map { it.trim() }
+                    .filter { it.isNotEmpty() }.distinct()
+                if (values != tags) {
+                    tags.clear()
+                    tags.addAll(values)
+                    markChanged()
+                }
+            })
+    }
+
+    fun openActions() {
+        if (!canEdit()) return
+        val choices = listOf("编辑标签", if (favorite) "移出收藏" else "加入收藏",
+            if (privateNote) "更改或解除密码" else "设置单篇密码", "历史版本", "移入回收站", setupLabel)
+        showDialog(AlertDialog.Builder(this).setTitle("笔记操作").setIcon(lineIcon("note"))
+            .setItems(choices.toTypedArray()) { _, index ->
+                when (index) {
+                    0 -> editTags()
+                    1 -> { favorite = !favorite; markChanged(); toast(if (favorite) "已加入收藏" else "已移出收藏") }
+                    5 -> goSettings()
+                    else -> flush {
+                        val currentId = id
+                        val currentRev = rev
+                        if (currentId == null || currentRev == null) toast("请先写下内容")
+                        else noteAction(index, currentId, currentRev, password,
+                            index == 2 && refersToTable(body.committed), ::suspendEditing)
+                    }
+                }
+            })
+    }
+
+    fun insert(prefix: String, suffix: String = "", sample: String = "", block: Boolean = false) {
+        if (!canEdit()) return
+        val patch = markdownEdit(body.text, body.selectionStart, body.selectionEnd, prefix, suffix, sample, block)
+        body.requestFocus()
+        body.beginBatchEdit()
+        try {
+            body.text.replace(patch.start, patch.end, patch.replacement)
+            body.setSelection(patch.selectionStart, patch.selectionEnd)
+        } finally { body.endBatchEdit() }
+    }
+
+    fun insertTable(tableId: String) {
+        if (privateNote || !canEdit()) return
+        val token = tableEmbed(tableId) ?: return toast("表格标识无效")
+        val separator = if (body.selectionStart == body.selectionEnd) "" else "\n"
+        insert(token + separator, block = true)
+    }
+
+    val formats = listOf<Pair<String, () -> Unit>>(
+        "标题" to { insert("## ", sample = "小标题", block = true) },
+        "加粗" to { insert("**", "**", "重点") },
+        "斜体" to { insert("*", "*", "文字") },
+        "高亮" to { insert("==", "==", "高亮") },
+        "待办" to { insert("- [ ] ", sample = "事项", block = true) },
+        "列表" to { insert("- ", sample = "内容", block = true) },
+        "引用" to { insert("> ", sample = "引用", block = true) },
+        "Markdown 表格" to { insert("| 项目 | ", " |\n| --- | --- |\n|  |  |\n", "内容", true) },
+        "链接" to { insert("[", "](https://)", "名称") },
+        "代码" to { insert("`", "`", "code") },
+        "代码块" to { insert("```\n", "\n```", "code", true) },
+        "删除线" to { insert("~~", "~~", "删除") },
+    )
+    val items = buildList<Pair<String, () -> Unit>> {
+        add("选择日记日期" to { showDateComponent() })
+        if (!privateNote) {
+            add("插入收支表" to { insertTable("ledger") })
+            add("插入数据表" to { pickTableForInsertion(::insertTable) })
+        }
+        add("插入笔记引用" to { insertNoteReference { insert(it) } })
+        addAll(formats)
+    }
+    fun tool(control: View) {
+        control.background = RippleDrawable(
+            ColorStateList.valueOf(Pine).withAlpha(37),
+            null, surface(White, 24)
+        )
+        control.elevation = 0f
+        toolbar.add(control)
+    }
+    fun divider() {
+        val stroke = View(this).apply { setBackgroundColor(Border) }
+        toolbar.gap(4)
+        toolbar.addView(stroke, dp(1), dp(18))
+        toolbar.gap(4)
+    }
+    lateinit var slash: View
+    slash = iconButton("plus", "插入组件或 Markdown") {
+        if (canEdit()) PopupMenu(this, slash).apply {
+            items.forEachIndexed { i, item -> menu.add(0, i, i, item.first) }
+            setOnMenuItemClickListener { items[it.itemId].second(); true }
+        }.show()
+    }
+    tool(slash)
+    divider()
+    fun undo(command: Int) {
+        if (!canEdit()) return
+        (if (heading.hasFocus()) heading else body).onTextContextMenuItem(command)
+    }
+    tool(iconButton("undo", "撤销") { undo(android.R.id.undo) })
+    tool(iconButton("redo", "重做") { undo(android.R.id.redo) })
+    divider()
+    tool(iconButton("image", "插入本地图片") {
+        if (canEdit()) flush {
+            attachImage(password, ::suspendEditing) { assetId -> insert("![图片](asset://$assetId)", block = true) }
+        }
+    })
+    tool(iconButton("table", "插入 Markdown 表格") { formats[7].second() })
+    divider()
+    formats.take(7).forEach { tool(button(it.first, action = it.second)) }
+
+    val footer = row().apply {
+        gravity = Gravity.CENTER
+        clipChildren = false
+        setPadding(0, dp(8), 0, dp(4))
+    }
+    val pictures = iconButton("image", "查看本地图片") {
+        showLocalPictures(body.committed, password)
+    }
+    pictures.visibility = View.GONE
+    val links = iconButton("link", "查看引用") { openReferences(note, body.committed, !privateNote) }
+    links.visibility = View.GONE
+    val save = button("保存", true) { flush() }
+    val toggle = button("预览") {}
+    toggle.setOnClickListener {
+        if (!canEdit()) return@setOnClickListener
+        val read = body.visibility == View.VISIBLE
+        if (read) {
+            val source = body.committed
+            val density = resources.displayMetrics.density
+            val epoch = serial
+            preview.text = "正在排版…"
+            worker({
+                val chunk = source.take(180_000)
+                val rendered = markdownPreview(chunk, density)
+                json("content" to rendered)
+            }, { if (previewPane.visibility == View.VISIBLE) preview.text = "预览未完成，原文仍可编辑。" }) {
+                if (epoch == serial && previewPane.visibility == View.VISIBLE) {
+                    preview.text = it.get("content") as CharSequence
+                    if (source.length > 180_000) preview.append("\n\n预览仅显示开头部分，完整原文请切换到编辑。")
+                }
+            }
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(body.windowToken, 0)
+            previewPane.scrollTo(0, 0)
+        } else preview.text = ""
+        toggle.text = if (read) "编辑" else "预览"
+        save.visibility = if (read) View.GONE else View.VISIBLE
+        body.visibility = if (read) View.GONE else View.VISIBLE
+        tools.visibility = body.visibility
+        previewPane.visibility = if (read) View.VISIBLE else View.GONE
+        pictures.visibility = if (read && "asset://" in body.committed) View.VISIBLE else View.GONE
+        links.visibility = if (read && "[[" in body.committed && localLinks(body.committed, !privateNote).isNotEmpty())
+            View.VISIBLE else View.GONE
+        footer.visibility = if (!read || day.isNotBlank() ||
+            pictures.visibility == View.VISIBLE || links.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        heading.isEnabled = !read
+        if (!read) body.requestFocus()
+    }
+
+    val root = column().apply {
+        setPadding(dp(14), dp(10), dp(14), dp(6))
+        clipToPadding = false
+        background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+            intArrayOf(Paper, White, White, White, White, Paper))
+    }
+    val top = row().apply { clipChildren = false }
+    top.add(iconButton("folder", "打开笔记目录") { openDirectory() })
+    top.gap(8)
+    val label = day.ifEmpty { if (privateNote) "私密笔记" else "笔记" }
+    val info = column().apply {
+        gravity = Gravity.CENTER_VERTICAL
+        minimumHeight = dp(46)
+        add(text(label, 15, Ink, true).apply {
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            if (privateNote) {
+                setCompoundDrawablesRelative(lineIcon("lock", 15, Pine), null, null, null)
+                compoundDrawablePadding = dp(4)
+            }
+            isAccessibilityHeading = true
+        })
+        gap(3)
+        add(status)
+        setOnClickListener { status.performClick() }
+    }
+    top.add(info, 1f)
+    top.gap(5)
+    top.add(toggle)
+    top.gap(8)
+    top.add(iconButton("more", "更多笔记操作") { openActions() })
+    top.gap(7)
+    top.add(iconButton("plus", "新建笔记") { newNote() })
+    root.add(top)
+    root.gap(9)
+    root.add(heading)
+    tables?.let { root.add(it.view) }
+    root.add(body, 1f)
+    root.add(previewPane, 1f)
+    footer.add(tools, 1f)
+    footer.add(pictures)
+    footer.add(links)
+    if (day.isNotBlank()) {
+        footer.gap(7)
+        footer.add(iconButton("receipt", "记一笔") {
+            flush {
+                if (password != null && id == null) toast("请先保存私密日记")
+                else if (password != null) {
+                    showDialog(AlertDialog.Builder(this).setTitle("创建独立加锁账目？")
+                        .setMessage("这笔记录将随日记一起加锁，普通收支汇总不会包含它。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("记一笔") { _, _ -> editExpense(day, id, password) })
+                } else editExpense(day, id)
+            }
+        })
+    }
+    footer.gap(7)
+    footer.add(save)
+    root.add(footer)
+    replaceContent(root)
+    rememberCurrent()
+    tables?.update()
+}
