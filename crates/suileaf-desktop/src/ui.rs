@@ -86,7 +86,24 @@ pub enum Input {
     Tick,
 }
 
+/// 只在当前解锁会话内使用。名称用于确认提示，写入只核对身份、路径和修订。
+pub struct DocumentTarget {
+    pub kind: &'static str,
+    pub id: String,
+    pub rev: String,
+    pub path: String,
+    pub label: String,
+}
+
 pub trait Panel {
+    fn document_target(&self) -> Option<DocumentTarget> {
+        None
+    }
+
+    fn prepare_trash(&mut self, ctx: &mut Ctx) -> Result<()> {
+        self.suspend(ctx)
+    }
+
     fn blur(&mut self) {}
 
     // 浮层不销毁原页面。切入前落盘已提交的文本，切回前复核受保护的对象。

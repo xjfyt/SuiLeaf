@@ -139,6 +139,7 @@ impl Ctx {
                     | "sync"
                     | "createNotebook"
                     | "renameNotebook"
+                    | "moveTree"
                     | "setNotebookIcon"
                     | "csvImport"
             )
@@ -167,6 +168,9 @@ impl Ctx {
                     | "protect"
                     | "restore"
                     | "delete"
+                    | "trashTree"
+                    | "moveTree"
+                    | "undoTrash"
                     | "resolve"
                     | "import"
                     | "csvImport"

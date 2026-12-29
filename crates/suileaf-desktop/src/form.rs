@@ -309,7 +309,9 @@ pub fn handle(ctx: &mut Ctx, input: Input) -> Result<Option<Input>> {
             match &key {
                 Key::Named(NamedKey::Enter) => return Ok(Some(Input::Submit(id))),
                 // 查询框的上下键控制结果行，左右键仍在文字中移动。组词时由上方的输入法分支接管。
-                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown) if id == "palette.query" => {
+                Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
+                    if matches!(id.as_str(), "palette.query" | "destination.query") =>
+                {
                     return Ok(Some(Input::Key(key, mods)));
                 }
                 Key::Named(NamedKey::Backspace) => field.erase(true, mods)?,

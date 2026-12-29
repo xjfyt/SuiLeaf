@@ -130,6 +130,27 @@ enum Operation {
 }
 
 impl Panel for Notes {
+    fn document_target(&self) -> Option<DocumentTarget> {
+        (!self.locked() && !self.id().is_empty() && !self.rev().is_empty()).then(|| {
+            DocumentTarget {
+                kind: "note",
+                id: self.id().to_owned(),
+                rev: self.rev().to_owned(),
+                path: self.display_path().to_owned(),
+                label: s(&self.note, "title").chars().take(100).collect(),
+            }
+        })
+    }
+
+    fn prepare_trash(&mut self, ctx: &mut Ctx) -> Result<()> {
+        if self.drawer == Drawer::More {
+            self.dismiss(ctx);
+        } else if self.drawer != Drawer::None {
+            bail!("请先处理当前笔记面板中的操作");
+        }
+        self.suspend(ctx)
+    }
+
     fn sensitive(&self) -> bool {
         self.locked()
             || (self.failed && self.template_preview())

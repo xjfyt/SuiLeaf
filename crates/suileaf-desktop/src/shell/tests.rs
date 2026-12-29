@@ -1,7 +1,9 @@
 //! 用临时加密库和离屏窗口贯通建库、中文输入、导航、关锁与数据恢复。
+mod destination;
 mod links;
 mod navigation;
 mod tables;
+mod trash;
 mod writing;
 
 use super::*;

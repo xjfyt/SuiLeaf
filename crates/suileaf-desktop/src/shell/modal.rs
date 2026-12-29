@@ -132,6 +132,7 @@ impl Shell {
 
     pub(super) fn expire_session(&mut self) -> Result<()> {
         self.history = Default::default();
+        self.trash = Default::default();
         self.menu.close();
         self.underlay = None;
         self.dismiss_picker();
@@ -154,11 +155,15 @@ impl Shell {
 
     #[cfg(target_os = "macos")]
     pub fn transient(&self) -> bool {
-        self.menu.is_open() || self.picker.is_open() || self.underlay.is_some()
+        self.menu.is_open()
+            || self.picker.is_open()
+            || self.underlay.is_some()
+            || self.tree_overlay()
     }
 
     pub fn secondary(&mut self, x: f32, y: f32) -> Result<()> {
         if self.obscured()
+            || self.tree_overlay()
             || self.guarded.is_some()
             || self.ctx.busy()
             || self.ctx.form.composing()

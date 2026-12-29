@@ -155,6 +155,7 @@ impl Shell {
             && !self.obscured()
             && !self.ctx.busy()
             && !self.menu.is_open()
+            && !self.tree_overlay()
             && !self.picker.is_open()
             && self.underlay.is_none()
             && !self.ctx.form.composing()

@@ -250,6 +250,9 @@ impl Target {
                     },
                 ];
                 if saved {
+                    if !protected {
+                        rows.push(Item::new("arrow-right", "移动到…", "document.move"));
+                    }
                     rows.extend([
                         Item::separator(),
                         Item::new("outline", "文章大纲", "outline"),
@@ -275,7 +278,7 @@ impl Target {
                 }
                 if saved {
                     // 仅打开确认页，此处绝不发送 confirmDelete。
-                    rows.push(Item::new("trash", "移至回收站…", "delete"));
+                    rows.push(Item::new("trash", "移入回收站…", "delete"));
                 }
                 rows
             }

@@ -189,6 +189,10 @@ impl Panel for Sheets {
     }
 
     fn event(&mut self, ctx: &mut Ctx, input: Input) -> Result<()> {
+        if matches!(&input, Input::Action(id) if id == "tables.refresh-list") {
+            self.tables = list(&ctx.call(json!({"op":"tables"}))?).to_vec();
+            return Ok(());
+        }
         if self.page == Page::Transfer {
             if let Some(table) = self.transfer.event(ctx, input, &self.table, &self.view)? {
                 self.show(ctx, Page::Data);

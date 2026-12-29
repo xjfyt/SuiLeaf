@@ -3,7 +3,97 @@ use super::*;
 use crate::context_menu::Item;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+pub(crate) struct Place {
+    pub item: Value,
+    pub label: String,
+    pub trail: String,
+    pub icon: String,
+}
+
 impl SidebarTree {
+    /// 从完整层级生成一份可选目标。排除自身与整棵子树，折叠状态不影响搜索。
+    pub(crate) fn destinations(&self, source: &Value) -> Vec<Place> {
+        let rows = self
+            .model
+            .rows(&HashSet::from(["recent".into(), "favorites".into()]));
+        let mut places = vec![Place {
+            item: json!({"kind":"root"}),
+            label: "根目录".into(),
+            trail: String::new(),
+            icon: String::new(),
+        }];
+        let mut ancestors = Vec::new();
+        let mut notes = Vec::new();
+        let mut skip = None;
+        for row in &rows {
+            if row.kind == Kind::Header || skip.is_some_and(|depth| row.depth > depth) {
+                continue;
+            }
+            skip = None;
+            ancestors.truncate(row.depth);
+            if row.id == source["id"] {
+                skip = Some(row.depth);
+                continue;
+            }
+            if source["kind"] == "notebook" && row.kind != Kind::Folder {
+                continue;
+            }
+            if let Some(item) = row.move_ref() {
+                // 长链不为每个后代复制完整祖先路径。展示直接关联的最近几层。
+                let from = ancestors.len().saturating_sub(5);
+                let trail = ancestors[from..].join(" › ");
+                let destination = Place {
+                    item,
+                    label: row.label.clone(),
+                    trail,
+                    icon: row.icon.clone(),
+                };
+                if row.kind == Kind::Folder {
+                    places.push(destination);
+                } else {
+                    notes.push(destination);
+                }
+                ancestors.push(row.label.as_str());
+            }
+        }
+        // 大笔记本下的上千篇文档不能把其余笔记本挤出首屏。
+        places.extend(notes);
+        places
+    }
+
+    fn menu_row(&self, ctx: &Ctx, at: usize) -> Result<&Row> {
+        ensure!(
+            self.drawn
+                && self.edit.is_none()
+                && !ctx.sidebar_dirty
+                && self.vault_id == ctx.status["vaultId"],
+            "请先完成命名或刷新笔记树"
+        );
+        self.rows.get(at).context("请重新选择笔记或笔记本")
+    }
+
+    pub(crate) fn move_source(&self, ctx: &Ctx, at: usize) -> Result<(Value, String)> {
+        let row = self.menu_row(ctx, at)?;
+        ensure!(row.can_move(), "请先选择可移动的笔记或笔记本");
+        Ok((row.move_ref().context("条目已变更")?, row.label.clone()))
+    }
+
+    pub(crate) fn document_target(&self, ctx: &Ctx, at: usize) -> Result<DocumentTarget> {
+        let row = self.menu_row(ctx, at)?;
+        ensure!(row.can_trash(), "请重新选择笔记或笔记本");
+        Ok(DocumentTarget {
+            kind: if row.kind == Kind::Folder {
+                "notebook"
+            } else {
+                "note"
+            },
+            id: row.id.clone(),
+            rev: row.rev.clone(),
+            path: row.path.clone(),
+            label: row.label.clone(),
+        })
+    }
+
     pub(crate) fn context_items(&self, x: f32, y: f32) -> Option<(String, Vec<Item>)> {
         if !self.drawn || !self.area.contains(x, y) {
             return None;
@@ -73,6 +163,22 @@ impl SidebarTree {
 }
 
 impl Row {
+    fn can_move(&self) -> bool {
+        editable(self)
+            && matches!(self.kind, Kind::Note | Kind::Folder)
+            && self.move_ref().is_some()
+    }
+
+    fn can_trash(&self) -> bool {
+        self.key != DRAFT
+            && !self.locked
+            && match self.kind {
+                Kind::Note => editable(self),
+                Kind::Folder => !self.path.is_empty() && self.id.is_empty() == self.rev.is_empty(),
+                _ => false,
+            }
+    }
+
     fn menu(&self, at: usize, current_table: bool) -> Vec<Item> {
         let mut items = vec![];
         let command = |name: &str| format!("tree.{name}:{at}");
@@ -129,6 +235,14 @@ impl Row {
                 items.push(Item::new("palette", "更换图标", command("icon")));
             }
         }
+        if self.can_move() {
+            items.push(Item::new("arrow-right", "移动到…", command("move")));
+            items.push(Item::new(
+                "refresh",
+                "恢复同级默认排序",
+                command("reset-order"),
+            ));
+        }
         let title = !self.title.trim().is_empty();
         let path = !self.path.is_empty() && (!folder || self.path.contains('/'));
         if title || path {
@@ -139,6 +253,10 @@ impl Row {
             if path {
                 items.push(Item::new("folder", "复制笔记本路径", command("path")));
             }
+        }
+        if self.can_trash() {
+            items.push(Item::separator());
+            items.push(Item::new("trash", "移入回收站…", command("trash")));
         }
         items
     }

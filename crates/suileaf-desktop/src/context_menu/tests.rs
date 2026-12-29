@@ -81,6 +81,14 @@ fn selection_and_target_control_what_can_be_executed() {
         }
         .items();
         assert_eq!(rows.iter().any(|i| i.action == "delete"), saved);
+        assert!(!rows.iter().any(|i| i.action == "document.move"));
+        let plain = Target::Note {
+            saved,
+            protected: false,
+            favorite: false,
+        }
+        .items();
+        assert_eq!(plain.iter().any(|i| i.action == "document.move"), saved);
         assert!(
             !rows
                 .iter()

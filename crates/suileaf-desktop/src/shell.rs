@@ -1,8 +1,11 @@
 //! 跨平台桌面会话。离开页面要先确认草稿安全，且仅由发起请求的页面消费回执。
+mod destination;
 mod history;
 mod modal;
+mod relocate;
 #[cfg(test)]
 mod tests;
+mod trash;
 
 use std::time::{Duration, Instant};
 
@@ -42,7 +45,10 @@ pub struct Shell {
     history: history::History,
     underlay: Option<modal::Underlay>,
     menu: crate::context_menu::Menu,
+    trash: trash::Trash,
+    destination: destination::Picker,
     tree: SidebarTree,
+    relocation: Option<relocate::Pending>,
     picker: crate::emoji::Picker,
     route: Route,
     last_action: Instant,
@@ -77,7 +83,10 @@ impl Shell {
             history: Default::default(),
             underlay: None,
             menu: Default::default(),
+            trash: Default::default(),
+            destination: Default::default(),
             tree: SidebarTree::default(),
+            relocation: None,
             picker: Default::default(),
             route,
             surface: Surface::default(),
@@ -103,6 +112,7 @@ impl Shell {
             bail!("请先解锁笔记库");
         }
         self.menu.close();
+        self.trash.cancel();
         if route == Route::Dismiss {
             return self.dismiss_modal();
         }
@@ -235,6 +245,7 @@ impl Shell {
     }
 
     fn dismiss_picker(&mut self) {
+        self.destination.cancel(&mut self.ctx);
         self.ctx.icon_request = None;
         if self.picker.is_open() {
             self.picker.cancel(&mut self.ctx);
@@ -309,6 +320,7 @@ impl Shell {
             self.ctx.redraw();
             return;
         }
+        self.trash = trash::Trash::default();
         self.lock_after_job = false;
         self.activity();
         if self.guarded.is_some() {
@@ -365,6 +377,31 @@ impl Shell {
                 Input::Action(id) if id.starts_with('$') => self.action(&id),
                 input => self.dispatch(input),
             };
+        }
+        if matches!(&event, Input::Done(token, _) if token == relocate::MOVE)
+            && let Input::Done(_, result) = event
+        {
+            return self.relocation_receipt(result);
+        }
+        if matches!(&event, Input::Done(token, _) if trash::owns(token))
+            && let Input::Done(token, result) = event
+        {
+            self.trash_receipt(&token, result)?;
+            return self.refresh_tree();
+        }
+        if self.trash.modal() {
+            return self.trash_input(event);
+        }
+        if self.destination.is_open() {
+            return self.destination_input(event);
+        }
+        if let Input::Action(cmd) = &event
+            && self.guarded.is_none()
+            && !self.picker.is_open()
+            && self.route.has_tree()
+            && (self.trash_action(cmd)? || self.destination_action(cmd)?)
+        {
+            return Ok(());
         }
         if let Some(input) = form::handle(&mut self.ctx, event)? {
             if let Input::Submit(id) = &input {
@@ -423,7 +460,10 @@ impl Shell {
     }
 
     pub fn tab(&mut self, reverse: bool) -> bool {
-        !self.menu.is_open() && self.ctx.form.active() && self.surface.tab(&mut self.ctx, reverse)
+        !self.tree_overlay()
+            && !self.menu.is_open()
+            && self.ctx.form.active()
+            && self.surface.tab(&mut self.ctx, reverse)
     }
 
     pub fn shortcut(&mut self, key: &str) -> Result<bool> {
@@ -434,7 +474,7 @@ impl Shell {
             self.lock();
             return Ok(true);
         }
-        if self.route.full() || self.ctx.busy() || self.menu.is_open() {
+        if self.route.full() || self.ctx.busy() || self.menu.is_open() || self.tree_overlay() {
             return Ok(false);
         }
         if matches!(key, "[" | "]") {
@@ -477,6 +517,24 @@ impl Shell {
         self.surface.press_feedback(x, y);
         let shift = self.ctx.mods.shift_key();
         let hit = self.surface.hits.at(x, y).cloned();
+        if self.destination.is_open() {
+            match hit.as_deref() {
+                Some("$field:destination.query") => {
+                    self.ctx.form.click("destination.query", x, shift)
+                }
+                Some(id) if id.starts_with("destination.") => {
+                    self.dispatch(Input::Action(id.into()))?
+                }
+                _ => {}
+            }
+            return Ok(false);
+        }
+        if self.trash.modal() || hit.as_deref().is_some_and(|id| id.starts_with("trash.")) {
+            if let Some(id) = hit {
+                self.dispatch(Input::Action(id))?;
+            }
+            return Ok(false);
+        }
         if self.picker.is_open() {
             match hit.as_deref() {
                 Some("$field:emoji.query") => self.ctx.form.click("emoji.query", x, shift),
@@ -580,7 +638,7 @@ impl Shell {
             refresh?;
             dispatch?;
         }
-        if !self.ctx.busy() && self.guarded.is_none() && !self.obscured() {
+        if !self.ctx.busy() && self.guarded.is_none() && !self.obscured() && !self.tree_overlay() {
             self.panel.pump(&mut self.ctx)?;
             self.open_requested()?;
         }
@@ -594,7 +652,7 @@ impl Shell {
                 self.lock();
             }
             if !self.ctx.busy() && self.guarded.is_none() {
-                if !self.picker.is_open() && !self.menu.is_open() {
+                if !self.picker.is_open() && !self.menu.is_open() && !self.tree_overlay() {
                     self.panel.event(&mut self.ctx, Input::Tick)?;
                 }
                 self.open_requested()?;
@@ -607,6 +665,8 @@ impl Shell {
                 } else if self.ctx.check_status || self.ctx.status["syncing"] == true {
                     self.ctx.refresh(false)?;
                 }
+                self.trash.invalidate(&mut self.ctx);
+                self.destination.invalidate(&mut self.ctx, &self.tree);
                 self.refresh_tree()?;
             }
         }
@@ -619,7 +679,7 @@ impl Shell {
             .next_frame
             .unwrap_or(self.next_tick)
             .min(self.next_tick);
-        let paint = if self.obscured() || self.guarded.is_some() {
+        let paint = if self.obscured() || self.guarded.is_some() || self.tree_overlay() {
             paint
         } else {
             self.panel.wake_at().map_or(paint, |at| at.min(paint))
@@ -713,6 +773,17 @@ impl Shell {
             self.picker.draw(&mut ui, area);
             if self.picker.is_open() {
                 ui.popover_feedback();
+            }
+        }
+        if self.route.has_tree()
+            && self.guarded.is_none()
+            && !self.menu.is_open()
+            && !self.picker.is_open()
+        {
+            if self.destination.is_open() {
+                self.destination.draw(&mut ui, area);
+            } else {
+                self.trash.draw(&mut ui, area);
             }
         }
         if self.menu.is_open() && self.guarded.is_none() {

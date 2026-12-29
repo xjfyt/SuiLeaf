@@ -8,6 +8,18 @@ pub(super) const STEP: f32 = 34.;
 const BUTTON: f32 = 26.;
 
 impl SidebarTree {
+    /// 只定位刚移动的条目，不切换编辑器，也不展开它的所有后代。
+    pub(crate) fn show_moved(&mut self, id: &str) -> Option<String> {
+        if self.model.reveal(id, &mut self.collapsed) {
+            self.rebuild();
+        }
+        let index = self.rows.iter().rposition(|r| r.id == id && !r.locked)?;
+        if self.capacity > 0 {
+            self.offset = reveal(self.offset, self.capacity, index);
+        }
+        Some(self.rows[index].path.clone())
+    }
+
     /// 保持手动滚动位置。仅在切换文档时定位当前笔记，内联输入时始终保留编辑行。
     pub fn draw(&mut self, ui: &mut Ui<'_, '_>, r: Rect, route: &Route) {
         self.area = r;
@@ -106,7 +118,7 @@ pub(super) fn row_at(r: Rect, line: usize) -> Rect {
     )
 }
 
-fn icon_rect(r: Rect, depth: usize) -> Rect {
+pub(super) fn icon_rect(r: Rect, depth: usize) -> Rect {
     // 同一深度固定对齐。窄侧栏为标题和两个动作留出最小空间。
     let indent = (12. * depth as f32).min((r.w - 132.).max(0.));
     Rect::new(r.x + 20. + indent, r.y + 6., 20., 20.)

@@ -1,9 +1,12 @@
 //! 主窗口的笔记树。列表只取轻量快照，新建子文档或确认改名时核对原始修订。
 //! 侧栏借用单行输入组件，切换焦点或退出编辑均不清空正文页面的表单。
 
+mod drag;
 mod menu;
 mod model;
 mod view;
+
+pub(crate) use menu::Place;
 
 use std::collections::HashSet;
 
@@ -45,6 +48,18 @@ pub struct SidebarTree {
 }
 
 impl SidebarTree {
+    pub(crate) fn tree_token(&self, ctx: &Ctx) -> Result<&str> {
+        ensure!(
+            !ctx.sidebar_dirty
+                && !self.token.is_empty()
+                && ctx.status["unlocked"] == true
+                && self.vault_id.is_string()
+                && self.vault_id == ctx.status["vaultId"],
+            "目录已经改变，请重新选择"
+        );
+        Ok(&self.token)
+    }
+
     pub fn table_titles(&self, ctx: &Ctx) -> Option<&TableTitles> {
         (ctx.status["unlocked"] == true
             && !ctx.sidebar_dirty
