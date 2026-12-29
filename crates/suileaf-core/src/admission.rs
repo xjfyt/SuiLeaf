@@ -5,6 +5,52 @@ use anyhow::Context;
 use zeroize::Zeroizing;
 
 impl Service {
+    /// Open only the explicitly selected existing vault for a local, single-use
+    /// host. No initialization, credential fallback, sync settings or worker.
+    pub fn open_existing(&mut self, expected: &str, password: Option<&str>) -> Result<()> {
+        ensure!(
+            self.vault.is_none() && !self.worker.busy(),
+            "当前服务仍在使用"
+        );
+        let mode = Vault::locked_mode(&self.dir);
+        ensure!(
+            !expected.is_empty() && mode.vault_id.as_deref() == Some(expected),
+            "请核对所选笔记库"
+        );
+        let vault = if let Some(password) = password {
+            ensure!(!password.is_empty(), "请输入库密码");
+            Vault::open(&self.dir, password)?
+        } else {
+            ensure!(mode.auto_open, "未启用本机直接打开");
+            Vault::open_existing_local(&self.dir)?.context("本机授权不可用")?
+        };
+        ensure!(vault.vault_id() == expected, "笔记库已切换");
+        self.worker.reset();
+        self.vault = Some(vault);
+        Ok(())
+    }
+
+    /// Confirm the current exclusive session without loading sync settings.
+    pub fn check_open_vault(&self, expected: &str) -> Result<()> {
+        ensure!(
+            !self.worker.busy()
+                && self
+                    .vault
+                    .as_ref()
+                    .is_some_and(|v| v.vault_id() == expected),
+            "笔记库已切换或正在同步"
+        );
+        Ok(())
+    }
+
+    /// Visit current notes in ID order, one at a time, without retaining all
+    /// bodies or opening attachments. Protected heads are metadata-only and
+    /// must be excluded before projecting results. Discard results on error.
+    pub fn visit_note_heads(&self, mut visit: impl FnMut(&Value)) -> Result<()> {
+        let vault = self.vault.as_ref().context("请先打开笔记库")?;
+        vault.visit_kind("note", |note| visit(&note))
+    }
+
     pub(super) fn open_local(&mut self) -> Result<Value> {
         ensure!(self.vault.is_none(), "当前库已经打开");
         ensure!(!self.worker.busy(), "正在停止上次同步，请稍后再试");

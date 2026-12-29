@@ -115,8 +115,9 @@ impl Vault {
         Self::open_existing_local(path)
     }
 
-    // Recovery from a failed move must never create a replacement vault.
-    fn open_existing_local(path: &Path) -> Result<Option<Self>> {
+    /// Never initialize a missing vault, including after a failed move.
+    /// Missing device authorization leaves an existing vault closed.
+    pub fn open_existing_local(path: &Path) -> Result<Option<Self>> {
         let (dir, lease) = lock(path)?;
         let header = Header::read(&dir)?;
         let Some(token) = files::read(&dir)? else {

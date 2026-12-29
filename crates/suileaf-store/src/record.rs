@@ -179,12 +179,22 @@ impl Vault {
     }
 
     pub fn metadata(&self, id: &str) -> Result<Value> {
+        self.metadata_if_present(id)?.context("record not found")
+    }
+
+    /// Distinguish an absent ID from a storage failure without opening a payload.
+    /// Deleted, locked and conflicted records still have identities.
+    pub fn metadata_if_present(&self, id: &str) -> Result<Option<Value>> {
         self.read(|| {
-            let mut item = summary(&self.heads(id)?)?;
+            let heads = self.heads(id)?;
+            if heads.is_empty() {
+                return Ok(None);
+            }
+            let mut item = summary(&heads)?;
             if item["locked"] != true && self.inherited(id)? {
                 item["locked"] = Value::Bool(true);
             }
-            Ok(item)
+            Ok(Some(item))
         })
     }
 
