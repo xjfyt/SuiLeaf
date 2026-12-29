@@ -4,8 +4,20 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+
+
+class WindowsIcon(unittest.TestCase):
+    def test_build_script_emits_binary_ico(self):
+        generator = Path(__file__).with_name("desktop_icons.py").resolve()
+        with tempfile.TemporaryDirectory() as out:
+            ico = subprocess.check_output(
+                [sys.executable, "-I", "-B", generator, "--windows-ico"], cwd=out
+            )
+            self.assertEqual(ico[:6], b"\x00\x00\x01\x00\x0a\x00")
+            self.assertEqual(list(Path(out).iterdir()), [])
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("sh"), "需要 POSIX shell")
@@ -69,18 +81,42 @@ esac
         self.assertIn("符号链接路径 dist", result.stderr)
         self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
 
-    def test_mount_only_emoji_catalog_read_only(self):
+    def test_mount_only_required_assets_read_only(self):
         assets = self.root / "assets"
         assets.mkdir()
         catalog = assets / "emoji.tsv"
         catalog.write_text("自然\t🌱\t幼苗\n", encoding="utf-8")
         (assets / "unrelated.txt").touch()
+        icon = self.root / "packaging/assets/suileaf.svg"
+        icon.parent.mkdir(parents=True)
+        icon.touch()
+        (icon.parent / "unrelated.svg").touch()
+        generator = self.root / "scripts/desktop_icons.py"
+        generator.touch()
         result = self.invoke("--check")
         self.assertEqual(result.returncode, 0, result.stderr)
         args = (self.root / "arguments").read_text(encoding="utf-8").splitlines()
-        self.assertEqual([arg for arg in args if "/assets" in arg], [
-            f"type=bind,src={catalog.resolve()},dst=/work/assets/emoji.tsv,readonly"
+        self.assertIn("SUILEAF_ICON_PYTHON=python3", args)
+        self.assertIn("WINDRES=x86_64-w64-mingw32-windres", args)
+        self.assertCountEqual([arg for arg in args if any(
+            path in arg for path in ("/work/assets", "/work/packaging", "/work/scripts")
+        )], [
+            f"type=bind,src={catalog.resolve()},dst=/work/assets/emoji.tsv,readonly",
+            f"type=bind,src={icon.resolve()},dst=/work/packaging/assets/suileaf.svg,readonly",
+            f"type=bind,src={generator.resolve()},dst=/work/scripts/desktop_icons.py,readonly",
         ])
+
+    def test_refuse_linked_icon_inputs(self):
+        for path in ("packaging/assets/suileaf.svg", "scripts/desktop_icons.py"):
+            with self.subTest(path=path):
+                source = self.root / path
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.symlink_to(self.script)
+                result = self.invoke("--check")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"符号链接路径 {path}", result.stderr)
+                self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
+                source.unlink()
 
     def test_refuse_missing_or_non_file_catalog(self):
         for kind in ("missing", "directory"):

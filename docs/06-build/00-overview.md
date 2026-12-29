@@ -66,7 +66,7 @@ python3 scripts/package_desktop.py --offline
 | 系统 | 生成物 | 检查重点 |
 | --- | --- | --- |
 | macOS | `SuiLeaf.app` 和 ZIP，包标识 `io.github.xjfyt.suileaf` | `codesign --verify --strict SuiLeaf.app`，解压后复查可执行位。使用临时签名，未做 Developer ID 签名或公证 |
-| Windows | 含 `SuiLeaf.exe` 和独立 ICO 图标的 ZIP | 将整个包解压到测试目录，双击运行。此流程不做 Authenticode 签名 |
+| Windows | 含内嵌图标的 `SuiLeaf.exe` 和独立 `SuiLeaf.ico` 的 ZIP | 解压后在资源管理器中确认程序图标，双击运行。此流程不做 Authenticode 签名 |
 | Linux | 包含 `SuiLeaf/suileaf`、桌面入口和 SVG 图标的 tar.gz | 解压后在 `SuiLeaf` 目录运行 `./suileaf`，分别检查 X11 和 Wayland。验证目标环境的 glibc 和系统库兼容性 |
 
 在输出目录核对校验值。macOS 使用 `shasum -a 256 -c SHA256SUMS.txt`，Linux 使用 `sha256sum -c SHA256SUMS.txt`，Windows 使用 `Get-FileHash -Algorithm SHA256 -Path ./*.zip` 并对照清单。校验和用于发现损坏，仍需核实来源。归档只包含指定可执行文件、图标、系统元数据、中文使用说明和仓库存在的许可说明，不扫描本机配置目录。
@@ -75,14 +75,15 @@ python3 scripts/package_desktop.py --offline
 
 ## 四、应用图标与回退资源
 
-五端图标共用浅天蓝背景、白色纸页与蓝色叶片。[通用 SVG](../../packaging/assets/suileaf.svg) 使用 `#ABDFFF`、`#FFFFFF` 和 `#247BD4` 作为主色，在 16 像素下保留纸页和叶脉间的留白。通用图仅支持纯色填充与绝对坐标的闭合路径，使用 `M`、`L`、`C`、`Z` 四种指令。
+五端应用图标使用蓝色渐变底、斜放的白色笔和两道圆端笔画。显示名称为 `SuiLeaf`。以[通用 SVG](../../packaging/assets/suileaf.svg)的 128 点画板为准，保留笔尖与笔杆间的留白。回退光栅器支持不透明 RGB、从画板顶部到底部的双端渐变，以及由 `M`、`L`、`C`、`Z` 组成的绝对坐标闭合路径。
 
-macOS 与 iOS 共用 [SuiLeaf.icon](../../packaging/assets/SuiLeaf.icon)。按从前向后排列的蓝叶、折角、纸页和水纹分别设置玻璃材质，使用同一 1024 点画板。修改后请用 Xcode 的 Icon Composer 查看小尺寸、深色、浅色和着色外观。图标构建流程参考 [Apple Icon Composer 文档](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)。
+macOS 与 iOS 共用 [SuiLeaf.icon](../../packaging/assets/SuiLeaf.icon)。笔杆、笔尖和两道笔画分为三层，在 1024 像素画布上使用同一套矢量坐标。玻璃高光和投影由系统生成。修改后请用 Xcode 的 Icon Composer 查看小尺寸、深色、浅色和着色外观。图标构建流程参考 [Apple Icon Composer 文档](https://developer.apple.com/documentation/xcode/creating-your-app-icon-using-icon-composer)。
 
 - macOS 打包时用 Xcode 的 `actool` 生成 `Assets.car`。确认资源名为 `SuiLeaf` 后，才在签名前写入 `CFBundleIconName`。同时将通用 SVG 转为全尺寸 `SuiLeaf.icns`，供旧系统使用。若开发工具不支持分层资源，脚本输出警告，仅使用 ICNS。
 - iOS 通过 Xcode 工程编译分层图标。通用 SVG 更新后执行 `python3 -B mobile/ios/package-icon.py` 重新生成不透明方形备用图。详见 [iOS 图标与构建](../11-hosts/02-ios/01-overview.md)。
 - Android 的[矢量图标](../../mobile/android/app/src/main/res/drawable/ic_suileaf.xml)与通用 SVG 保持相同的 128 点画板、路径顺序及填色。
-- Windows 打包生成 ICO，Linux 直接使用通用 SVG。修改后执行 `python3 -B -m unittest discover -s scripts -p 'test_*desktop*.py'` 核对桌面包、iOS 备用图像素和 Android 矢量路径。
+- Windows 打包时，[构建脚本](../../crates/suileaf-desktop/build.rs)使用打包命令传入的 Python 3.9+ 解释器，从同一 SVG 生成 16 至 256 像素的十档图标。MSVC 使用 Windows SDK 的 `rc.exe`，GNU 使用 MinGW 的 `windres`。在非标准安装目录可分别用 `RC` 或 `WINDRES` 指定工具路径。普通 `cargo build` 和 `cargo test` 不启用图标生成，无须为此安装 Python。
+- Linux 直接使用通用 SVG。修改图标后运行 `python3 -B -m unittest discover -s scripts -p 'test_*.py'` 核对打包脚本、iOS 备用图像素和 Android 矢量路径。
 
 在 macOS 应用包所在目录执行以下核验，检查默认图标名称、兼容文件与资源目录。仅使用 ICNS 回退时，预期名称字段和分层资源目录缺省。
 

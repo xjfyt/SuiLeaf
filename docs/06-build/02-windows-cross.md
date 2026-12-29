@@ -16,7 +16,9 @@ scripts/windows-cross.sh --prepare
 scripts/windows-cross.sh --debug
 ```
 
-`--prepare` 只准备工具镜像，首次构建也会自动执行。镜像含 Rust、Windows GNU 标准库、MinGW-w64 和 NASM。准备工具和预取依赖需要联网。构建镜像时只传入 Dockerfile。实际编译使用断网容器，只读挂载工作区清单、锁文件、`crates/` 和离线依赖，不挂载主目录或 Git 凭据。
+`--prepare` 只准备工具镜像，首次构建也会自动执行。镜像含 Rust、Windows GNU 标准库、MinGW-w64、Python 3 和 NASM。准备工具和预取依赖需要联网。构建镜像时只传入 Dockerfile。实际编译使用断网容器，只读挂载工作区清单、锁文件、`crates/` 和离线依赖，不挂载主目录或 Git 凭据。
+
+容器还按文件只读挂载表情词表 `assets/emoji.tsv`、[图标生成器](../../scripts/desktop_icons.py)和[应用图标](../../packaging/assets/suileaf.svg)。脚本通过 `SUILEAF_ICON_PYTHON` 指定容器内的解释器，使用 `x86_64-w64-mingw32-windres` 将 ICO 编译成 COFF 资源。所有中间文件均写入 Cargo 的 `OUT_DIR`。
 
 ## 二、选择构建范围
 
@@ -30,7 +32,7 @@ scripts/windows-cross.sh --debug
 
 ## 三、核对交付物
 
-链接完成后，脚本检查 PE 文件架构和导入表。若发现需要额外的 MinGW、OpenSSL 或 SQLite 运行库，会停止打包。检查仅覆盖列出的依赖，Windows 上仍须实际启动。
+链接完成后，脚本检查 PE 文件架构、资源节 `.rsrc` 和导入表。若资源节缺失或发现需要额外的 MinGW、OpenSSL 或 SQLite 运行库，会停止打包。检查仅覆盖列出的依赖，Windows 上仍须实际启动。
 
 脚本最后打印 ZIP 路径。归档与 `SHA256SUMS.txt` 位于 `dist/windows-x64.<随机串>/SuiLeaf-<版号>-x86_64-pc-windows-gnu[-debug]/`。在对应目录用 `shasum -a 256 -c SHA256SUMS.txt` 或 `sha256sum -c SHA256SUMS.txt` 核对校验和，再用 `unzip -tq ./*.zip` 检查归档。
 

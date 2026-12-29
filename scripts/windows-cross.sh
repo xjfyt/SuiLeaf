@@ -43,7 +43,7 @@ LABEL app.suileaf.role="windows-cross"
 RUN rustup target add x86_64-pc-windows-gnu
 RUN sed -i 's|http://deb.debian.org|https://deb.debian.org|g' /etc/apt/sources.list.d/debian.sources \
  && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=18 update \
- && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=18 install --no-install-recommends -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix nasm \
+ && apt-get -o Acquire::Retries=3 -o Acquire::https::Timeout=18 install --no-install-recommends -y gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix nasm python3 \
  && rm -rf /var/lib/apt/lists/*
 DOCKERFILE
 fi
@@ -54,16 +54,19 @@ fi
 [ "$profile" != prepare ] || exit 0
 
 # 共享 Linux 脚本的锁定、离线依赖目录，拒绝将工作区外的路径作为构建输出。
-for path in Cargo.toml Cargo.lock crates assets assets/emoji.tsv target target/windows-cross target/container-vendor dist; do
+for path in Cargo.toml Cargo.lock crates assets assets/emoji.tsv scripts scripts/desktop_icons.py \
+    packaging packaging/assets packaging/assets/suileaf.svg target target/windows-cross target/container-vendor dist; do
     if [ -L "$path" ]; then
         echo "不支持符号链接路径 $path" >&2
         exit 1
     fi
 done
-if [ ! -f assets/emoji.tsv ]; then
-    echo "桌面编译需要普通文件 assets/emoji.tsv" >&2
-    exit 1
-fi
+for path in assets/emoji.tsv scripts/desktop_icons.py packaging/assets/suileaf.svg; do
+    if [ ! -f "$path" ]; then
+        echo "桌面编译需要普通文件 $path" >&2
+        exit 1
+    fi
+done
 scripts/linux-container.sh --vendor-only
 # OpenSSL 的临时文件和 Cargo 中间产物留在区分大小写的容器卷内。
 identity="$(id -u):$(id -g)"
@@ -90,6 +93,8 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
     --mount "type=bind,src=$root/Cargo.lock,dst=/work/Cargo.lock,readonly" \
     --mount "type=bind,src=$root/crates,dst=/work/crates,readonly" \
     --mount "type=bind,src=$root/assets/emoji.tsv,dst=/work/assets/emoji.tsv,readonly" \
+    --mount "type=bind,src=$root/scripts/desktop_icons.py,dst=/work/scripts/desktop_icons.py,readonly" \
+    --mount "type=bind,src=$root/packaging/assets/suileaf.svg,dst=/work/packaging/assets/suileaf.svg,readonly" \
     --mount "type=bind,src=$root/target/container-vendor,dst=/vendor,readonly" \
     --mount "type=volume,src=$volume,dst=/out" \
     --mount "type=bind,src=$out,dst=/export" \
@@ -97,6 +102,7 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
     -e CARGO_HOME=/tmp/cargo -e HOME=/tmp -e CARGO_TARGET_DIR=/out \
     -e CARGO_BUILD_JOBS=2 -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 \
     -e CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc \
+    -e WINDRES=x86_64-w64-mingw32-windres -e SUILEAF_ICON_PYTHON=python3 \
     -e CC_x86_64_pc_windows_gnu=x86_64-w64-mingw32-gcc \
     -e CXX_x86_64_pc_windows_gnu=x86_64-w64-mingw32-g++ \
     -e AR_x86_64_pc_windows_gnu=x86_64-w64-mingw32-ar \
@@ -112,6 +118,7 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
         exe="/out/$target/$PROFILE/suileaf.exe"
         # 只读 PE 导入表，避免把依赖未打包的 MinGW 运行库误判为可分发版本。
         x86_64-w64-mingw32-objdump -f "$exe" | grep "file format pei-x86-64"
+        x86_64-w64-mingw32-objdump -h "$exe" | grep -E "[[:space:]]\.rsrc[[:space:]]"
         imports=$(x86_64-w64-mingw32-objdump -p "$exe" | grep "DLL Name:")
         printf "%s\n" "$imports"
         if printf "%s\n" "$imports" | grep -Ei "DLL Name: lib(gcc|winpthread|stdc|crypto|ssl|sqlite)"; then

@@ -27,9 +27,9 @@ PACKAGE = "suileaf-desktop"
 BINARY = "suileaf"
 
 
-def run(*args):
+def run(*args, env=None):
     """只解析工具标准输出，编译诊断留在标准错误。"""
-    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8")
+    return subprocess.check_output(args, cwd=ROOT, encoding="utf-8", env=env)
 
 
 def native_build(debug, offline):
@@ -58,7 +58,8 @@ def native_build(debug, offline):
             "--target", host, "--message-format=json-render-diagnostics"]
     if not debug:
         args.append("--release")
-    for message in map(json.loads, run(*args).splitlines()):
+    env = dict(os.environ, SUILEAF_ICON_PYTHON=sys.executable) if system == "windows" else None
+    for message in map(json.loads, run(*args, env=env).splitlines()):
         if (message.get("reason") == "compiler-artifact"
                 and message.get("package_id") == package["id"]
                 and message.get("target", {}).get("name") == BINARY
