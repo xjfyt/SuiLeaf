@@ -1,0 +1,205 @@
+import XCTest
+@testable import SuiLeaf
+
+private actor MockVault: SuiTransport {
+    var opened = true
+    private(set) var reads = 0
+    private(set) var locks = 0
+
+    func start() async throws {}
+
+    func send(_ request: Object, permit: SessionPermit) async throws -> Any {
+        try permit.check()
+        switch request.string("op") {
+        case "status": return ["unlocked":opened, "exists":true, "vaultId":"fake"] as Object
+        case "notebooks": return [["id":"test","path":"读书"]]
+        case "appearance": return ["mode":"system", "accent":"blue"]
+        case "setAppearance": return request
+        case "overview":
+            reads += 1
+            return [
+                ["kind":"note","id":"a","date":"2026-01-05"],
+                ["kind":"note","id":"b","date":"2026-01-05"],
+                ["kind":"row","id":"c","locked":true],
+                ["kind":"note","id":"d","deleted":true]
+            ] as [Object]
+        case "tables": return [["id":"ledger","kind":"table"]]
+        case "lock":
+            locks += 1
+            opened = false
+            return ["unlocked":false, "exists":true]
+        case "verifyPassword":
+            guard request.string("password") == "test-only" else { throw HostError("密码不正确") }
+            return Object()
+        default: throw HostError("意外的桥接请求")
+        }
+    }
+}
+
+final class VaultSessionTests: XCTestCase {
+    @MainActor
+    func testBackgroundDuringOpeningDoesNotPublishVaultContents() async {
+        let bridge = MockVault()
+        let model = SuiModel(bridge: bridge)
+        await model.lock(privateOnFailure: true)
+        await model.didUnlock()
+        let locks = await bridge.locks
+        let reads = await bridge.reads
+        XCTAssertEqual(locks, 1)
+        XCTAssertEqual(reads, 0)
+        XCTAssertFalse(model.unlocked)
+        XCTAssertTrue(model.notes.isEmpty)
+    }
+
+    func testBridgeRejectsInvalidResponsesAndRevokedRequests() throws {
+        XCTAssertThrowsError(try LocalBridge.unpack(Data("[]".utf8)))
+        XCTAssertThrowsError(try LocalBridge.unpack(Data(#"{"ok":true}"#.utf8)))
+        XCTAssertThrowsError(try LocalBridge.unpack(Data(#"{"ok":false,"error":"错误"}"#.utf8)))
+        let value = try LocalBridge.unpack(Data(#"{"ok":true,"data":{"exists":true}}"#.utf8))
+        XCTAssertEqual((value as? Object)?.flag("exists"), true)
+        let access = SessionPermit()
+        try access.check()
+        access.revoke()
+        XCTAssertThrowsError(try access.check())
+    }
+
+    @MainActor
+    func testLockRetiresAllSessionViewsAndIgnoresForeignStatus() async throws {
+        let model = SuiModel(bridge: MockVault())
+        await model.didUnlock()
+        XCTAssertEqual(model.notes.count, 2)
+        XCTAssertEqual(model.lockedRows.count, 1)
+        XCTAssertEqual(model.trash.count, 1)
+        XCTAssertEqual(model.tables.count, 1)
+        model.applySyncStatus(["unlocked":true, "vaultId":"different", "syncing":true])
+        XCTAssertFalse(model.status.flag("syncing"))
+        model.openNote(try XCTUnwrap(model.notes.first))
+        model.recoveryCode = "synthetic-test-value"
+        let epoch = model.sessionEpoch
+        await model.lock()
+        XCTAssertFalse(model.unlocked)
+        XCTAssertNil(model.presented)
+        XCTAssertNil(model.recoveryCode)
+        XCTAssertTrue(model.notes.isEmpty && model.lockedRows.isEmpty && model.trash.isEmpty && model.tables.isEmpty)
+        XCTAssertNotEqual(epoch, model.sessionEpoch)
+    }
+
+    @MainActor
+    func testFlushFailurePreventsDismissalAndRequiresPassword() async throws {
+        let bridge = MockVault()
+        let model = SuiModel(bridge: bridge)
+        await model.didUnlock()
+        model.openNote(try XCTUnwrap(model.notes.first))
+        model.flush = { throw HostError("模拟磁盘空间不足") }
+        await model.lock(privateOnFailure: true)
+        let count = await bridge.locks
+        XCTAssertEqual(count, 0)
+        XCTAssertTrue(model.sealedFailure)
+        XCTAssertNotNil(model.presented)
+        do {
+            _ = try await model.call(["op":"list"])
+            XCTFail("安全遮罩状态只应允许密码验证")
+        } catch is CancellationError {}
+        do {
+            try await model.returnToUnsavedDraft(password: "incorrect")
+            XCTFail("错误密码不能返回未保存内容")
+        } catch {}
+        XCTAssertTrue(model.sealedFailure)
+        try await model.returnToUnsavedDraft(password: "test-only")
+        XCTAssertFalse(model.sealedFailure)
+        XCTAssertNotNil(model.presented)
+        model.flush = nil
+        await model.lock()
+        XCTAssertFalse(model.unlocked)
+    }
+
+    @MainActor
+    func testPageSwitchFlushesAndRetainsFailedDraft() async throws {
+        let model = SuiModel(bridge: MockVault())
+        await model.didUnlock()
+        XCTAssertEqual(model.notebooks.first?.string("path"), "读书")
+        model.openNote(try XCTUnwrap(model.notes.first))
+        let draftID = model.presented?.id
+        model.flush = { throw HostError("写入失败") }
+        await model.switchToNote([:])
+        XCTAssertEqual(draftID, model.presented?.id)
+        XCTAssertEqual(model.message, "写入失败")
+        model.flush = {}
+        await model.switchToNote(["path":"读书"])
+        XCTAssertNotEqual(model.presented?.id, draftID)
+        XCTAssertEqual(model.presented?.note.string("path"), "读书")
+        XCTAssertNil(model.flush)
+        await model.lock()
+        XCTAssertTrue(model.notebooks.isEmpty)
+    }
+
+    @MainActor
+    func testAppearanceAvailableWhenLocked() async {
+        let model = SuiModel(bridge: MockVault())
+        await model.start()
+        XCTAssertEqual(model.appearance, LeafAppearance())
+        let next = LeafAppearance(mode: .abyss, accent: .violet)
+        await model.setAppearance(next)
+        XCTAssertEqual(model.appearance, next)
+        XCTAssertEqual(LeafAppearance(["mode":"future", "accent":"unknown"]), LeafAppearance())
+    }
+
+    @MainActor
+    func testDraftRequiresExplicitSaveBeforeLeaving() async throws {
+        let model = SuiModel(bridge: MockVault())
+        await model.didUnlock()
+        let form = UUID()
+        model.markDraft(form, dirty: true)
+        await model.lock(privateOnFailure: true)
+        XCTAssertTrue(model.unlocked && model.sealedFailure)
+        try await model.returnToUnsavedDraft(password: "test-only")
+        model.markDraft(form, dirty: false)
+        await model.lock()
+        XCTAssertFalse(model.unlocked)
+    }
+
+    /// The single process-wide Rust bridge is opened only by this test, under a disposable root.
+    @MainActor
+    func testNativeRoundTripAndRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = SuiModel(bridge: LocalBridge(root: root))
+        await model.start()
+        XCTAssertTrue(model.ready)
+        XCTAssertFalse(model.status.flag("exists"))
+        let theme = LeafAppearance(mode: .abyss, accent: .rose)
+        await model.setAppearance(theme)
+        XCTAssertEqual(model.appearance, theme)
+        XCTAssertFalse(model.status.flag("exists"))
+        let password = UUID().uuidString
+        let created = try await model.object(["op":"create", "password":password])
+        let code = try XCTUnwrap(created["recoveryCode"] as? String)
+        await model.didUnlock()
+        let book = try await model.object(["op":"createNotebook", "path":"小记"])
+        _ = try await model.object(["op":"renameNotebook", "path":"小记", "newPath":"随笔",
+                                    "rev":book.string("rev")])
+        await model.refresh()
+        XCTAssertEqual(model.notebooks.first?.string("path"), "随笔")
+        XCTAssertTrue(model.notes.isEmpty)
+        let entryPassword = UUID().uuidString
+        let saved = try await model.object([
+            "op":"save", "kind":"note", "password":entryPassword,
+            "data":["title":"临时日记","date":"2026-03-02","body":"纸飞机 🪁"]
+        ])
+        let id = try XCTUnwrap(saved["id"] as? String)
+        await model.refresh()
+        let metadata = try XCTUnwrap(model.notes.first)
+        XCTAssertTrue(metadata.flag("locked"))
+        XCTAssertTrue(metadata.string("body").isEmpty && metadata.string("title").isEmpty)
+        await model.lock()
+        _ = try await model.object(["op":"recover", "code":code, "newPassword":UUID().uuidString])
+        await model.didUnlock()
+        do {
+            _ = try await model.object(["op":"get","id":id])
+            XCTFail("恢复库密码后仍需独立密码")
+        } catch {}
+        let content = try await model.object(["op":"get", "id":id, "password":entryPassword])
+        XCTAssertEqual(content.string("body"), "纸飞机 🪁")
+        await model.lock()
+    }
+}
