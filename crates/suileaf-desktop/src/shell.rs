@@ -1,4 +1,5 @@
 //! 跨平台桌面会话。离开页面要先确认草稿安全，且仅由发起请求的页面消费回执。
+mod modal;
 #[cfg(test)]
 mod tests;
 
@@ -21,7 +22,9 @@ fn panel_for(route: &Route) -> Box<dyn Panel> {
         | Route::New(_)
         | Route::NewIn(_)
         | Route::NewChild { .. } => Box::<Notes>::default(),
-        Route::Calendar | Route::Library | Route::Search => Box::<Library>::default(),
+        Route::Calendar | Route::Library => Box::<Library>::default(),
+        Route::Search => Box::<crate::palette::Palette>::default(),
+        Route::Dismiss => unreachable!("关闭浮层不创建页面"),
         Route::Ledger { .. } | Route::Sheets | Route::Table(_) => Box::<Sheets>::default(),
         Route::Rename(..) | Route::RenameNotebook { .. } => unreachable!("改名不创建独立页面"),
         Route::Settings | Route::Trash | Route::Conflicts | Route::Bootstrap => {
@@ -34,6 +37,8 @@ pub struct Shell {
     pub ctx: Ctx,
     pub surface: Surface,
     panel: Box<dyn Panel>,
+    underlay: Option<modal::Underlay>,
+    menu: crate::context_menu::Menu,
     tree: SidebarTree,
     picker: crate::emoji::Picker,
     route: Route,
@@ -66,6 +71,8 @@ impl Shell {
         Ok(Self {
             ctx,
             panel,
+            underlay: None,
+            menu: Default::default(),
             tree: SidebarTree::default(),
             picker: Default::default(),
             route,
@@ -86,6 +93,21 @@ impl Shell {
         }
         if !route.full() && self.ctx.status["unlocked"] != true {
             bail!("请先解锁笔记库");
+        }
+        self.menu.close();
+        if route == Route::Dismiss {
+            return self.dismiss_modal();
+        }
+        if route.modal() {
+            return self.open_modal(route);
+        }
+        if self.underlay.is_some() {
+            if route == Route::Bootstrap && self.ctx.status["unlocked"] == false {
+                // 已通过空库核验。旧库已整体移出，不能再尝试恢复原会话或写回。
+                self.underlay = None;
+            } else {
+                self.restore_page()?;
+            }
         }
         if let Route::Rename(id, title) = route {
             if self.ctx.open_note_id.as_deref() != Some(&id) {
@@ -187,6 +209,7 @@ impl Shell {
         if !self.ctx.busy()
             && self.route.has_tree()
             && self.guarded.is_none()
+            && !self.menu.is_open()
             && self.ctx.sidebar_dirty
         {
             self.ctx.sidebar_dirty = false;
@@ -213,8 +236,7 @@ impl Shell {
             && self.guarded.is_none()
             && !self.obscured()
         {
-            self.picker
-                .open(&mut self.ctx, &req.id, &req.rev, &req.icon, req.anchor)?;
+            self.picker.open_request(&mut self.ctx, req)?;
             self.surface.reset();
         }
         Ok(())
@@ -237,6 +259,7 @@ impl Shell {
         self.privacy = !focused;
         self.ctx.mods = Default::default();
         if !focused {
+            self.menu.close();
             self.surface.clear_feedback();
             self.dismiss_picker();
             self.surface.hover_since = None;
@@ -252,11 +275,17 @@ impl Shell {
     }
 
     fn needs_lock(&self) -> bool {
-        (self.ctx.status["autoOpen"] != true || self.panel.sensitive())
+        (self.ctx.status["autoOpen"] != true
+            || self.panel.sensitive()
+            || self
+                .underlay
+                .as_ref()
+                .is_some_and(modal::Underlay::sensitive))
             && self.last_action.elapsed() >= IDLE
     }
 
     pub fn lock(&mut self) {
+        self.menu.close();
         self.surface.clear_feedback();
         self.dismiss_picker();
         if self.ctx.busy() {
@@ -297,7 +326,9 @@ impl Shell {
         if self.guarded.is_some() {
             bail!("仍有未保存的改动，请先解锁");
         }
+        self.menu.close();
         self.dismiss_picker();
+        self.restore_page()?;
         self.panel.leave(&mut self.ctx)?;
         self.ctx.call(json!({"op":"lock"}))?;
         Ok(())
@@ -309,6 +340,15 @@ impl Shell {
             return Ok(());
         }
         self.ctx.redraw();
+        if self.menu.is_open() && !matches!(event, Input::Done(..) | Input::Tick) {
+            let Some(action) = self.menu.event(&mut self.ctx, &self.tree, event)? else {
+                return Ok(());
+            };
+            return match action {
+                Input::Action(id) if id.starts_with('$') => self.action(&id),
+                input => self.dispatch(input),
+            };
+        }
         if let Some(input) = form::handle(&mut self.ctx, event)? {
             if let Input::Submit(id) = &input {
                 self.surface.submit_feedback(id);
@@ -335,6 +375,16 @@ impl Shell {
                 if let Some(icon) = chosen? {
                     self.panel.event(&mut self.ctx, Input::Icon(icon))?;
                 }
+            } else if self.route == Route::Search
+                && matches!(
+                    input,
+                    Input::Key(
+                        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),
+                        _
+                    )
+                )
+            {
+                return self.dismiss_modal();
             } else if self.route.has_tree() && self.tree.owns(&self.ctx, &input) {
                 self.tree.event(&mut self.ctx, input)?;
             } else {
@@ -356,7 +406,7 @@ impl Shell {
     }
 
     pub fn tab(&mut self, reverse: bool) -> bool {
-        self.ctx.form.active() && self.surface.tab(&mut self.ctx, reverse)
+        !self.menu.is_open() && self.ctx.form.active() && self.surface.tab(&mut self.ctx, reverse)
     }
 
     pub fn shortcut(&mut self, key: &str) -> Result<bool> {
@@ -367,7 +417,7 @@ impl Shell {
             self.lock();
             return Ok(true);
         }
-        if self.route.full() || self.ctx.busy() {
+        if self.route.full() || self.ctx.busy() || self.menu.is_open() {
             return Ok(false);
         }
         let route = match key {
@@ -376,6 +426,14 @@ impl Shell {
             "," => Route::Settings,
             _ => return Ok(false),
         };
+        if self.underlay.is_some() {
+            if route == self.route {
+                self.dismiss_modal()?;
+            } else if self.route == Route::Search && key == "n" {
+                self.navigate(route)?;
+            }
+            return Ok(true);
+        }
         self.surface.key_feedback(key);
         self.navigate(route)?;
         Ok(true)
@@ -386,6 +444,10 @@ impl Shell {
             return Ok(false);
         }
         self.ctx.redraw();
+        if self.menu.is_open() {
+            self.dispatch(Input::Down(x, y, false))?;
+            return Ok(false);
+        }
         self.surface.press_feedback(x, y);
         let shift = self.ctx.mods.shift_key();
         let hit = self.surface.hits.at(x, y).cloned();
@@ -435,6 +497,7 @@ impl Shell {
 
     fn action(&mut self, id: &str) -> Result<()> {
         let route = match id {
+            "$palette-close" if self.route == Route::Search => Route::Dismiss,
             "$today" => Route::Today,
             "$new" => Route::New(None),
             "$settings" => Route::Settings,
@@ -470,24 +533,16 @@ impl Shell {
             self.ctx.redraw();
             self.progress = false;
             // 先同步当前解锁状态，再让回执决定是否进入受保护页面。
+            let was_auto = self.ctx.status["autoSync"] == true;
             let refresh = self.ctx.refresh(false);
             let dispatch = self.dispatch(input);
+            if !was_auto && self.ctx.status["autoSync"] == true {
+                self.next_sync = now;
+            }
             // 从空库进入恢复流程可能在移动目录后失去会话。原库无法重新打开时
             // 不再展示旧状态或隐私表单，也不能借自动创建掩盖磁盘错误。
             if refresh.is_ok() && self.ctx.status["unlocked"] == false && !self.route.full() {
-                self.dismiss_picker();
-                self.surface.clear_feedback();
-                self.surface.reset();
-                self.guarded = None;
-                self.ctx.reset();
-                self.ctx.open_note_id = None;
-                self.ctx.return_note = None;
-                self.ctx.sidebar_dirty = true;
-                self.tree = SidebarTree::default();
-                self.route = Route::Lock;
-                self.panel = panel_for(&self.route);
-                self.panel.enter(&mut self.ctx, Route::Lock)?;
-                self.lock_after_job = false;
+                self.expire_session()?;
                 dispatch?;
                 bail!("笔记库已关闭，请检查保存位置后再试");
             }
@@ -496,6 +551,10 @@ impl Shell {
             }
             refresh?;
             dispatch?;
+        }
+        if !self.ctx.busy() && self.guarded.is_none() && !self.obscured() {
+            self.panel.pump(&mut self.ctx)?;
+            self.open_requested()?;
         }
         if self.ctx.notice.as_ref().is_some_and(|n| n.expires <= now) {
             self.ctx.notice = None;
@@ -507,7 +566,7 @@ impl Shell {
                 self.lock();
             }
             if !self.ctx.busy() && self.guarded.is_none() {
-                if !self.picker.is_open() {
+                if !self.picker.is_open() && !self.menu.is_open() {
                     self.panel.event(&mut self.ctx, Input::Tick)?;
                 }
                 self.open_requested()?;
@@ -532,6 +591,11 @@ impl Shell {
             .next_frame
             .unwrap_or(self.next_tick)
             .min(self.next_tick);
+        let paint = if self.obscured() || self.guarded.is_some() {
+            paint
+        } else {
+            self.panel.wake_at().map_or(paint, |at| at.min(paint))
+        };
         if self.ctx.busy() {
             paint.min(Instant::now() + Duration::from_millis(35))
         } else {
@@ -581,6 +645,24 @@ impl Shell {
                 ui.field(Rect::new(r.x, r.y + 98., r.w, 43.), UNLOCK, "主密码", true);
             }
             ui.primary(Rect::new(r.x, r.y + 157., r.w, 43.), "$resume", "继续编辑");
+        } else if let Some(background) = self.underlay.as_mut() {
+            background.draw(&mut ui, area, &mut self.tree);
+            if self.route != Route::Search {
+                ui.fill(
+                    area,
+                    Color::hex(0x071228).alpha(if crate::theme::dark() { 0.56 } else { 0.21 }),
+                    0.,
+                );
+            }
+            ui.surface.reset_hits();
+            self.panel.draw(&mut ui, area);
+            if self.route == Route::Search {
+                if let Some(rect) = ui.surface.hits.rect_of(&"palette.surface".to_owned()) {
+                    ui.sheet_feedback(rect, 21.);
+                }
+            } else {
+                ui.sheet_feedback(crate::settings::modal_rect(area), 27.);
+            }
         } else if !self.route.has_tree() {
             self.panel.draw(&mut ui, area);
         } else {
@@ -589,7 +671,12 @@ impl Shell {
             self.panel.draw(&mut ui, body);
         }
         if self.guarded.is_none() {
-            ui.finish_feedback(area, self.route.has_tree());
+            let feedback = if self.underlay.is_some() && self.route != Route::Search {
+                crate::settings::modal_rect(area)
+            } else {
+                area
+            };
+            ui.finish_feedback(feedback, self.route.has_tree());
         }
         if self.picker.is_open() && self.guarded.is_none() {
             self.picker.draw(&mut ui, area);
@@ -597,7 +684,9 @@ impl Shell {
                 ui.popover_feedback();
             }
         }
-        if !ui.ctx.busy() && ui.ctx.notice.is_none() {
+        if self.menu.is_open() && self.guarded.is_none() {
+            self.menu.draw(&mut ui, area);
+        } else if !ui.ctx.busy() && ui.ctx.notice.is_none() {
             ui.explain_hover(area);
         }
         overlays(&mut ui, area, self.progress);

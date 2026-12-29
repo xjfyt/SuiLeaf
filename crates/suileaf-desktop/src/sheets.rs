@@ -140,13 +140,18 @@ impl Panel for Sheets {
         self.request(ctx, json!({"op":"tables"}), Request::Open(route))
     }
 
-    fn leave(&mut self, _ctx: &mut Ctx) -> Result<()> {
+    fn suspend(&mut self, _ctx: &mut Ctx) -> Result<()> {
         if self.dirty {
             bail!("还有未提交的表格变更，请先保存或取消");
         }
         if self.transfer.busy() {
             bail!("正在处理文件，请稍候");
         }
+        Ok(())
+    }
+
+    fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
+        self.suspend(ctx)?;
         *self = Self::default();
         Ok(())
     }

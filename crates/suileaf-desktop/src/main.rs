@@ -4,6 +4,7 @@
 )]
 //! 岁笺 Windows、macOS 与 Linux 共用的 CPUI 桌面宿主。
 mod context;
+mod context_menu;
 mod credentials;
 mod device_auth;
 mod editor;
@@ -16,6 +17,7 @@ mod lock;
 mod macwindow;
 mod navigation;
 mod notes;
+mod palette;
 mod settings;
 mod sheets;
 mod shell;
@@ -160,6 +162,20 @@ impl View {
             CursorIcon::Progress
         } else if hit.is_some_and(|id| id.starts_with("$field:")) {
             CursorIcon::Text
+        } else if hit.is_some_and(|id| {
+            matches!(
+                id.as_str(),
+                "$palette-close" | "palette.surface" | "prefs.surface"
+            ) || (id == "prefs.close"
+                && shell.surface.pointer.is_some_and(|(x, y)| {
+                    !shell
+                        .surface
+                        .hits
+                        .rect_of(id)
+                        .is_some_and(|r| r.contains(x, y))
+                }))
+        }) {
+            CursorIcon::Default
         } else if hit.is_some() {
             CursorIcon::Pointer
         } else if shell.surface.over_text(shell.surface.pointer) {
@@ -270,6 +286,17 @@ impl View {
                 }
             }
             WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state: ElementState::Pressed,
+                ..
+            } => {
+                shell.activity();
+                *dragging = false;
+                if let Some((x, y)) = shell.surface.pointer {
+                    shell.secondary(x, y)?;
+                }
+            }
+            WindowEvent::MouseInput {
                 button: MouseButton::Left,
                 state,
                 ..
@@ -279,7 +306,13 @@ impl View {
                     match state {
                         ElementState::Pressed => {
                             #[cfg(target_os = "macos")]
+                            if shell.ctx.mods.control_key() {
+                                *dragging = false;
+                                return shell.secondary(x, y);
+                            }
+                            #[cfg(target_os = "macos")]
                             if y < 48.
+                                && !shell.transient()
                                 && shell.surface.hits.at(x, y).is_none()
                                 && macwindow::drag_titlebar(&self.window)
                             {

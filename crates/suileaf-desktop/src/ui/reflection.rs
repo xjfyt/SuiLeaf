@@ -141,6 +141,23 @@ impl Ui<'_, '_> {
         }
     }
 
+    /// 只为当前弹层描绘短暂的高光，避免缓存包含笔记内容的底页截图。
+    pub fn sheet_feedback(&mut self, bounds: Rect, radius: f32) {
+        if self.surface.reduced_transparency || self.surface.increased_contrast {
+            return;
+        }
+        let fade = self.surface.popover_alpha();
+        if fade > 0. {
+            let outline = bounds.inset(-3. * fade, -3. * fade);
+            self.border(
+                outline,
+                theme::accent().alpha(0.22 * fade),
+                radius + 3. * fade,
+            );
+            self.fill(bounds, theme::card().alpha(fade * 0.32), radius);
+        }
+    }
+
     pub fn popover_feedback(&mut self) {
         let fade = self.surface.popover_alpha();
         if fade > 0.

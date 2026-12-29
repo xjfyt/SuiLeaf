@@ -22,6 +22,7 @@ pub enum Route {
     Calendar,
     Library,
     Search,
+    Dismiss,
     Note(String),
     New(Option<String>),
     NewIn(String),
@@ -51,9 +52,15 @@ impl Route {
         matches!(self, Self::Lock | Self::Bootstrap)
     }
 
-    /// 设置复用侧栏位置，仍属于需要解锁、允许同步的工作区。
+    pub fn modal(&self) -> bool {
+        matches!(
+            self,
+            Self::Search | Self::Settings | Self::Trash | Self::Conflicts
+        )
+    }
+
     pub fn has_tree(&self) -> bool {
-        !self.full() && !matches!(self, Self::Settings | Self::Trash | Self::Conflicts)
+        !self.full() && !self.modal() && *self != Self::Dismiss
     }
 }
 
@@ -79,6 +86,32 @@ pub enum Input {
 
 pub trait Panel {
     fn blur(&mut self) {}
+
+    // 浮层不销毁原页面。切入前落盘已提交的文本，切回前复核受保护的对象。
+    fn suspend(&mut self, _ctx: &mut Ctx) -> Result<()> {
+        Ok(())
+    }
+
+    fn resume(&mut self, _ctx: &mut Ctx) -> Result<()> {
+        Ok(())
+    }
+
+    fn context(
+        &mut self,
+        _ctx: &mut Ctx,
+        _x: f32,
+        _y: f32,
+    ) -> Result<Option<crate::context_menu::Target>> {
+        Ok(None)
+    }
+
+    fn pump(&mut self, _ctx: &mut Ctx) -> Result<()> {
+        Ok(())
+    }
+
+    fn wake_at(&self) -> Option<Instant> {
+        None
+    }
 
     fn sidebar_changed(&mut self, _ctx: &mut Ctx) {}
 

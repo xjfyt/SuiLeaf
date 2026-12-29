@@ -136,7 +136,7 @@ fn simulated_journal_session_preserves_entries_and_stops_dispatch_when_locked() 
     click(&mut shell, "$search")?;
     settle(&mut shell)?;
     snapshot(&mut shell, "library")?;
-    click(&mut shell, "$today")?;
+    click(&mut shell, "palette.today")?;
     settle(&mut shell)?;
     snapshot(&mut shell, "saved")?;
     click(&mut shell, "insert")?;
@@ -454,4 +454,176 @@ fn settings_do_not_reuse_an_expired_session_after_an_async_operation() -> Result
     assert_eq!(shell.ctx.status["unlocked"], false);
     assert!(shell.ctx.return_note.is_none());
     Ok(())
+}
+
+fn escape(shell: &mut Shell) -> Result<()> {
+    shell.dispatch(Input::Key(
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape),
+        Default::default(),
+    ))
+}
+
+fn wait_for_palette(shell: &mut Shell) -> Result<()> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while shell.panel.wake_at().is_some() {
+        anyhow::ensure!(Instant::now() < deadline, "搜索等待超时");
+        std::thread::sleep(Duration::from_millis(10));
+        shell.pump()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn search_and_settings_restore_selection_and_consume_background_clicks() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(temp.path().join("vault"))?)?;
+    settle(&mut app)?;
+    let mut target = String::new();
+    for (name, path, body) in [
+        ("京都散步", "旅行", "清晨沿着鸭川散步，在车站边吃了早餐。"),
+        ("拍立得相纸", "生活", "去街角的相机店。"),
+        ("窗台的植物", "生活", "这个月给绿萝换了一次盆。"),
+        ("苏州两日", "旅行", "沿着平江路向北走，买了两张明信片。"),
+        ("冬天的阅读计划", "阅读", "周末去图书馆。"),
+    ] {
+        let result = app.ctx.call(
+            json!({"op":"save","kind":"note","data":{"title":name,"path":path,"body":body}}),
+        )?;
+        if name == "苏州两日" {
+            target = result["id"].as_str().unwrap().to_owned();
+        }
+    }
+    app.dispatch(Input::Insert("春秋".into()))?;
+    app.dispatch(Input::Key(
+        winit::keyboard::Key::Named(winit::keyboard::NamedKey::ArrowLeft),
+        Default::default(),
+    ))?;
+    assert!(app.shortcut(",")?);
+    let original = app.ctx.return_note.clone().context("原文档标识缺失")?;
+    snapshot_at(&mut app, "settings-sheet", 1190., 790., 1.)?;
+    assert!(app.surface.hits.rect_of(&"$new".to_owned()).is_none());
+    assert!(
+        app.surface
+            .hits
+            .rect_of(&"prefs.close".to_owned())
+            .unwrap()
+            .x
+            < 280.
+    );
+    click(&mut app, "appearance.mode.abyss")?;
+    click(&mut app, "appearance.accent.teal")?;
+    snapshot_at(&mut app, "settings-dark", 1190., 790., 1.)?;
+    click(&mut app, "appearance.mode.light")?;
+    click(&mut app, "appearance.accent.blue")?;
+    assert!(!app.press(174., 28.)?); // 底页的新建按钮仍在此处，但这次点击只应关闭弹层。
+    assert_eq!(app.route, Route::Today);
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&original));
+    app.dispatch(Input::Insert("夏".into()))?;
+    assert!(app.shortcut("p")?);
+    wait_for_palette(&mut app)?;
+    snapshot_at(&mut app, "palette", 1190., 790., 1.)?;
+    assert!(app.ctx.focused("palette.query"));
+    assert!(
+        app.surface
+            .hits
+            .rect_of(&"palette.new".to_owned())
+            .is_some()
+    );
+    app.dispatch(Input::Insert("平江".into()))?;
+    wait_for_palette(&mut app)?;
+    snapshot_at(&mut app, "quickfind", 1190., 790., 1.)?;
+    assert!(
+        app.surface
+            .hits
+            .rect_of(&format!("palette.open:{target}"))
+            .is_some()
+    );
+    assert!(
+        app.surface
+            .hits
+            .rect_of(&"palette.new".to_owned())
+            .is_none()
+    );
+    escape(&mut app)?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&original));
+    app.dispatch(Input::Insert("长".into()))?;
+    app.shortcut("p")?;
+    app.dispatch(Input::Insert("平江".into()))?;
+    enter(&mut app)?;
+    wait_for_palette(&mut app)?;
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&target));
+    assert_eq!(
+        app.ctx.call(json!({"op":"get","id":original}))?["body"],
+        "春夏长秋"
+    );
+    app.shortcut("p")?;
+    snapshot(&mut app, "early-search")?;
+    assert!(!app.press(16., 80.)?);
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&target));
+    app.shortcut(",")?;
+    escape(&mut app)?;
+    assert!(app.underlay.is_none());
+    app.close()
+}
+
+#[test]
+fn contextual_actions_target_notebook_and_body_without_click_through() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(temp.path().join("vault"))?)?;
+    settle(&mut app)?;
+    app.ctx.call(json!({"op":"createNotebook","path":"随笔"}))?;
+    app.dispatch(Input::Insert(SAMPLE.into()))?;
+    app.shortcut(",")?;
+    escape(&mut app)?;
+    let id = app.ctx.open_note_id.clone().context("未保存正文")?;
+    snapshot(&mut app, "before-menu")?;
+    let index = app.tree.visible_row("path:随笔")?;
+    let r = app
+        .surface
+        .hits
+        .rect_of(&format!("tree.open:{index}"))
+        .context("缺少目录行")?;
+    app.secondary(r.x + r.w * 0.5, r.y + r.h * 0.5)?;
+    assert!(app.menu.is_open());
+    snapshot(&mut app, "book-menu")?;
+    click(&mut app, "context.row:3")?; // 新建、分隔线、重命名、更换图标
+    assert!(app.picker.is_open());
+    snapshot(&mut app, "book-icons")?;
+    click(&mut app, "emoji.pick:0")?;
+    assert!(!app.picker.is_open());
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&id));
+    let sidebar = app.ctx.call(json!({"op":"sidebar"}))?;
+    assert!(
+        sidebar["notebooks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|b| b["path"] == "随笔" && b["icon"] == "📔")
+    );
+    assert!(
+        !sidebar["tables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["id"] == "ledger")
+    );
+    snapshot(&mut app, "book-changed")?;
+    let body = app.surface.text_area.context("正文输入区不可用")?;
+    app.secondary(body.x + 135., body.y + 58.)?;
+    snapshot(&mut app, "body-menu")?;
+    assert!(app.menu.is_open());
+    assert!(!app.press(169., 24.)?);
+    assert!(!app.menu.is_open());
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&id));
+    app.secondary(body.x + 18., body.y + 64.)?;
+    assert!(app.menu.is_open());
+    app.focus(false);
+    assert!(!app.menu.is_open());
+    app.focus(true);
+    app.shortcut("p")?;
+    app.lock();
+    assert!(app.underlay.is_none());
+    assert_eq!(app.route, Route::Lock);
+    assert!(app.ctx.open_note_id.is_none());
+    app.close()
 }
