@@ -438,8 +438,22 @@ impl Vault {
         data: &Value,
         password: Option<&str>,
     ) -> Result<Value> {
-        ensure!(kind != "notebook", "use the notebook commands");
         let tx = self.write()?;
+        let result = self.put_in_tx(id, kind, expected_rev, data, password, None)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    pub(crate) fn put_in_tx(
+        &self,
+        id: &str,
+        kind: &str,
+        expected_rev: Option<&str>,
+        data: &Value,
+        password: Option<&str>,
+        parent_rev: Option<&str>,
+    ) -> Result<Value> {
+        ensure!(kind != "notebook", "use the notebook commands");
         let heads = self.heads(id)?;
         let (access, ring) = match expected_rev {
             None => {
@@ -456,10 +470,15 @@ impl Vault {
                 (item.access.clone(), item.authenticated(self, password)?)
             }
         };
+        let note;
+        let data = if kind == "note" {
+            note = self.prepare_note(id, heads.first(), &ring, data, parent_rev)?;
+            note.as_ref()
+        } else {
+            data
+        };
         self.check_links(id, kind, data, access.locked, password)?;
-        let result = self.append(id, kind, &heads, &access, &ring, data, false, false)?;
-        tx.commit()?;
-        Ok(result)
+        self.append(id, kind, &heads, &access, &ring, data, false, false)
     }
 
     pub fn import_new(

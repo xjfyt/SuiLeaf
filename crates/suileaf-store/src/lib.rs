@@ -3,6 +3,7 @@
 mod access;
 mod conflict;
 mod header;
+mod hierarchy;
 mod keys;
 mod listing;
 mod merge;
@@ -28,6 +29,7 @@ use serde_json::Value;
 use zeroize::Zeroizing;
 
 use header::Header;
+pub use hierarchy::project_note_tree;
 use keys::Key;
 pub use notebook::normalize_notebook_path;
 

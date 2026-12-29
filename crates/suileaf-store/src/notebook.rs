@@ -131,7 +131,14 @@ impl Vault {
     pub fn create_notebook(&mut self, path: &str) -> Result<Value> {
         let path = normalize_notebook_path(path)?;
         let tx = self.write()?;
-        self.ensure_notebook_available(&path, None)?;
+        let result = self.create_notebook_in_tx(&path)?;
+        tx.commit()?;
+        Ok(result)
+    }
+
+    // Caller has validated the path and holds the write reservation.
+    pub(crate) fn create_notebook_in_tx(&self, path: &str) -> Result<Value> {
+        self.ensure_notebook_available(path, None)?;
         // Two offline devices creating the same path should produce two
         // candidates for the same object. A rename never changes that ID.
         // Reusing a former name allocates the next free incarnation.
@@ -153,7 +160,7 @@ impl Vault {
                 .context("notebook limit reached")?;
         };
         let (access, ring) = Access::create(&self.master, &id, None, &[])?;
-        let result = self.append(
+        self.append(
             &id,
             "notebook",
             &[],
@@ -162,9 +169,7 @@ impl Vault {
             &json!({"path":path}),
             false,
             false,
-        )?;
-        tx.commit()?;
-        Ok(result)
+        )
     }
 
     /// Reserve the writer before examining the source, checking for destination
