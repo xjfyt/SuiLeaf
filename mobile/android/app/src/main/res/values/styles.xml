@@ -1,0 +1,29 @@
+<resources>
+    <style name="SuiLeaf" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFFFF</item>
+        <item name="android:colorAccent">#1677E6</item>
+        <item name="android:colorPrimary">#1677E6</item>
+        <item name="android:dialogCornerRadius">28dp</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+    <style name="SuiLeafAbyss" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#000C18</item>
+        <item name="android:colorAccent">#409FFF</item>
+        <item name="android:colorPrimary">#409FFF</item>
+        <item name="android:colorBackgroundFloating">#051336</item>
+        <item name="android:textColorPrimary">#CED5DF</item>
+        <item name="android:textColorSecondary">#A3B6D4</item>
+        <item name="android:dialogCornerRadius">28dp</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:forceDarkAllowed">false</item>
+    </style>
+</resources>
