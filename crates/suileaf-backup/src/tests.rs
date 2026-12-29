@@ -221,7 +221,14 @@ fn empty_notebooks_preserve_identity_history_and_logical_paths_only() -> Result<
     let old = vault.create_notebook("空笔记本/原名")?;
     let id = old["id"].as_str().context("notebook id")?;
     let rev = old["rev"].as_str().context("notebook revision")?;
-    let renamed = vault.rename_notebook("空笔记本/原名", "试验组/空本", rev)?;
+    let icon = "🧑🏽‍🎨";
+    let annotated = vault.set_notebook_icon("空笔记本/原名", Some(rev), Some(icon))?;
+    let renamed = vault.rename_notebook(
+        "空笔记本/原名",
+        "试验组/空本",
+        annotated["rev"].as_str().context("icon revision")?,
+    )?;
+    assert_eq!(renamed["icon"], icon);
     // A logical path may shadow an export filename. It must never become a directory.
     let other = vault.create_notebook("manifest.json/空本")?;
     let removed = vault.create_notebook("已删除的笔记本")?;
@@ -232,10 +239,11 @@ fn empty_notebooks_preserve_identity_history_and_logical_paths_only() -> Result<
     )?;
     let file = path("books.suileaf");
     let report = backup(&mut vault, &file)?;
-    assert_eq!(report["revisions"], 5);
+    assert_eq!(report["revisions"], 6);
     let bytes = fs::read(&file)?;
     for needle in [
         id,
+        icon,
         "空笔记本/原名",
         "试验组/空本",
         "manifest.json/空本",
@@ -267,9 +275,8 @@ fn empty_notebooks_preserve_identity_history_and_logical_paths_only() -> Result<
         .as_array()
         .context("manifest notebooks")?;
     assert_eq!(books.len(), 2);
-    for item in [renamed, other] {
-        assert!(books.contains(&json!({"id":item["id"], "path":item["path"]})));
-    }
+    assert!(books.contains(&json!({"id":id, "path":renamed["path"], "icon":icon})));
+    assert!(books.contains(&json!({"id":other["id"], "path":other["path"]})));
     assert!(!output.join("试验组").exists());
     Ok(())
 }

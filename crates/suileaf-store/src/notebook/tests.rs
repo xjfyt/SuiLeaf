@@ -259,3 +259,85 @@ fn protected_group_labels_and_invalid_remote_paths_are_rejected_atomically() -> 
     assert_eq!(b.revision_tail()?, (0, None));
     Ok(())
 }
+
+#[test]
+fn notebook_icons_sync_and_concurrent_edits_require_resolution() -> Result<()> {
+    let root = tempdir()?;
+    let (mut a, _) = Vault::create(&root.path().join("a"), PW)?;
+    let mut b = Vault::bootstrap(&root.path().join("b"), PW, &a.header()?)?;
+    let nested = a.create_notebook("工作/记录")?;
+    let book = a.set_notebook_icon("工作", None, Some("📘"))?;
+    assert_eq!(a.pending_count()?, 2);
+    transfer(&a, &mut b)?;
+    let id = book["id"].as_str().unwrap();
+    assert_eq!(b.get(id, None)?, book);
+    let left = a.set_notebook_icon("工作", Some(rev(&book)), Some("🧑🏽‍🎨"))?;
+    let right = b.set_notebook_icon("工作", Some(rev(&book)), None)?;
+    transfer(&b, &mut a)?;
+    assert_eq!(a.reconcile()?, 0);
+    assert!(a.set_notebook_icon("工作", None, Some("🎨")).is_err());
+    assert!(
+        a.set_notebook_icon("工作", Some(rev(&right)), None)
+            .is_err()
+    );
+    let conflict = a.conflicts()?.pop().unwrap();
+    let kept = a.resolve(id, rev(&conflict), rev(&left), None)?;
+    assert_eq!(kept["icon"], "🧑🏽‍🎨");
+    transfer(&a, &mut b)?;
+    assert_eq!(b.get(id, None)?, kept);
+    assert_eq!(b.get(nested["id"].as_str().unwrap(), None)?, nested);
+    Ok(())
+}
+
+#[test]
+fn notebook_icon_failures_leave_no_phantom_directory_or_revision() -> Result<()> {
+    let root = tempdir()?;
+    let (mut vault, _) = Vault::create(root.path(), PW)?;
+    let note = vault.put("n", "note", None, &json!({"path":"日期"}), None)?;
+    let pending = vault.pending()?;
+    for icon in ["", "../icon.svg", "📖\n", "📙\u{202e}", &"📖".repeat(33)] {
+        assert!(vault.set_notebook_icon("日期", None, Some(icon)).is_err());
+    }
+    vault.conn.execute_batch(
+        "CREATE TEMP TRIGGER fail_icon BEFORE INSERT ON changes BEGIN
+          SELECT RAISE(ABORT, 'synthetic write failure'); END;",
+    )?;
+    assert!(vault.set_notebook_icon("日期", None, Some("📖")).is_err());
+    assert!(vault.list_kind("notebook")?.is_empty());
+    assert_eq!(vault.pending()?, pending);
+    vault.conn.execute_batch("DROP TRIGGER fail_icon;")?;
+    vault.delete("n", rev(&note), None)?;
+    assert!(vault.set_notebook_icon("日期", None, Some("📖")).is_err());
+    assert!(vault.list_kind("notebook")?.is_empty());
+    Ok(())
+}
+
+#[test]
+fn implicit_icons_do_not_recreate_hidden_imported_ancestor_paths() -> Result<()> {
+    let root = tempdir()?;
+    let (mut vault, _) = Vault::create(root.path(), PW)?;
+    vault.put(
+        "parent",
+        "note",
+        None,
+        &json!({
+            "title":SENTINEL, "path":"旧库", "siyuanId":"one"
+        }),
+        Some(PRIVATE),
+    )?;
+    vault.import_new(std::iter::once(Ok(
+        json!({"id":"child", "kind":"note", "data":{
+            "title":"可读条目","path":format!("旧库/{SENTINEL}"), "notebook":{"name":"旧库"},
+            "siyuanId":"two", "parentId":"parent"
+        }}),
+    )))?;
+    let stale_path = format!("旧库/{SENTINEL}");
+    assert!(
+        vault
+            .set_notebook_icon(&stale_path, None, Some("🪴"))
+            .is_err()
+    );
+    let book = vault.set_notebook_icon("旧库", None, Some("🪴"))?;
+    assert_eq!(book["path"], "旧库");
+    Ok(())
+}

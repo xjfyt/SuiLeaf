@@ -5,13 +5,15 @@ use serde_json::{Value, json};
 
 use crate::{
     Vault,
-    access::Access,
+    access::{Access, Ring},
     domain_key,
     record::{Record, check_revision},
 };
 
 #[cfg(test)]
 mod tests;
+
+mod icon;
 
 impl Record {
     /// Called for both local writes and authenticated remote replay. A
@@ -26,8 +28,11 @@ impl Record {
         if !self.meta.deleted {
             let path = body["path"].as_str().context("missing notebook path")?;
             ensure!(
-                body.as_object().is_some_and(|obj| obj.len() == 1)
-                    && normalize_notebook_path(path)? == path,
+                body.as_object().is_some_and(|obj| obj
+                    .keys()
+                    .all(|key| matches!(key.as_str(), "path" | "icon")))
+                    && normalize_notebook_path(path)? == path
+                    && body.get("icon").is_none_or(icon::valid_field),
                 "invalid notebook record"
             );
         }
@@ -138,6 +143,10 @@ impl Vault {
 
     // Caller has validated the path and holds the write reservation.
     pub(crate) fn create_notebook_in_tx(&self, path: &str) -> Result<Value> {
+        self.insert_notebook(path, None)
+    }
+
+    fn insert_notebook(&self, path: &str, icon: Option<&str>) -> Result<Value> {
         self.ensure_notebook_available(path, None)?;
         // Two offline devices creating the same path should produce two
         // candidates for the same object. A rename never changes that ID.
@@ -166,10 +175,26 @@ impl Vault {
             &[],
             &access,
             &ring,
-            &json!({"path":path}),
+            &icon::body(path, icon),
             false,
             false,
         )
+    }
+
+    fn editable_notebook(&self, path: &str, rev: &str) -> Result<(Record, Ring, Value)> {
+        let root = self.revision(rev)?;
+        ensure!(
+            root.meta.kind == "notebook" && !root.meta.deleted && !root.access.locked,
+            "not an editable notebook"
+        );
+        let id = &root.meta.id;
+        check_revision(&self.heads(id)?, rev)?;
+        ensure!(!self.inherited(id)?, "inaccessible notebook");
+        let key = root.authenticated(self, None)?;
+        let body = root.body(self, &key)?;
+        ensure!(body["path"] == path, "notebook path changed");
+        self.ensure_notebook_available(path, Some(id))?;
+        Ok((root, key, body))
     }
 
     /// Reserve the writer before examining the source, checking for destination
@@ -182,20 +207,8 @@ impl Vault {
             "cannot move a notebook into itself"
         );
         let tx = self.write()?;
-        let root = self.revision(rev)?;
-        ensure!(
-            root.meta.kind == "notebook" && !root.meta.deleted && !root.access.locked,
-            "not an editable notebook"
-        );
+        let (root, _, _) = self.editable_notebook(&source, rev)?;
         let root_id = &root.meta.id;
-        check_revision(&self.heads(root_id)?, rev)?;
-        let key = root.authenticated(self, None)?;
-        ensure!(
-            root.body(self, &key)?["path"] == source,
-            "notebook path changed"
-        );
-        self.ensure_notebook_available(&source, Some(root_id))?;
-
         let mut plan = MovePlan::default();
         for kind in ["notebook", "note", "table"] {
             let mut status = Ok(());

@@ -449,7 +449,11 @@ pub(crate) fn write_export(vault: &Vault, dir: &Path) -> Result<Value> {
                 // 笔记本是有独立身份的记录，不能只靠笔记反推。逻辑路径从不参与文件系统寻址。
                 let path = obj["path"].as_str().context("笔记本缺少逻辑路径")?;
                 ensure!(normalize_notebook_path(path)? == path, "笔记本逻辑路径无效");
-                notebooks.push(json!({"id": key, "path": path}));
+                let mut book = json!({"id": key, "path": path});
+                if let Some(icon) = obj["icon"].as_str() {
+                    book["icon"] = json!(icon);
+                }
+                notebooks.push(book);
             }
             Some("note") => {
                 let edits = links(obj["body"].as_str().context("笔记缺少正文")?);

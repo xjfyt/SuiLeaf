@@ -2,7 +2,7 @@
 
 > **对应代码** — [suileaf-store](../../crates/suileaf-store/src/lib.rs)、[共享命令](../../crates/suileaf-core/src/lib.rs)、[离线备份](../../crates/suileaf-backup/src/lib.rs)
 > **维护提示** — 库格式、密钥封装、保护范围、修订合并、导入或恢复条件变化时更新，并复核已有备份的读取路径。
-> **最后验证** — 2026-12-29（macOS 合成数据，存储单元测试 50 项通过，其他平台与真实云端待验证）
+> **最后验证** — 2026-12-29（macOS 合成数据，存储单元测试 53 项通过，其他平台与真实云端待验证）
 
 ## 一、日常使用与恢复凭据
 
@@ -61,11 +61,17 @@
 
 共享服务在后台同步运行期间暂停保护范围变更和冲突裁决。待同步结束后重新读取对象，确认版本仍为预期值再提交。冲突中的账行单独计入提示，避免把两个候选金额重复汇总。具体筛选和统计范围见[数据表说明](02-tables.md)。
 
-### 3、笔记本路径与更名
+### 3、笔记本路径、图标与更名
 
 [笔记本](../../crates/suileaf-store/src/notebook.rs)使用普通修订，与笔记一起加密备份和同步。笔记的 `path` 可以形成分组。要固定一个分组或创建空笔记本，调用 `Vault::create_notebook(&mut self, path: &str) -> Result<Value>`。路径下已有笔记时可以创建同路径的显式笔记本，已有显式笔记本时拒绝重复创建。创建和更名成功都返回 `id`、`kind`、`path` 和 `rev`，其中 `kind` 为 `notebook`。
 
-笔记本只保存分组路径，不支持通过给分组加锁来保护其中的笔记。需要私密记录时，请逐篇设置独立密码。本地保存、同步回放和备份恢复均会检查笔记本的格式，非法路径会触发整批回滚。
+笔记本保存分组路径和可选的 `icon`。想换图标时，点击笔记本图标，选择表情或恢复默认值。首次在旧目录选择图标时，应用会在一个事务里把仍可见的分组固定为显式笔记本。只修改笔记本本身，已有文档、表格与下级笔记本的图标和修订号保持不变。恢复默认图标会移除 `icon` 字段，保留笔记本身份。
+
+[图标写入](../../crates/suileaf-store/src/notebook/icon.rs)核对笔记本路径、最新修订与可见范围。对没有自身修订的旧目录，使用和侧栏一致的文档树投影，不得从已隐藏的祖先标题恢复目录名。并发选择不同图标会产生候选修订，需在冲突界面核对。更名保留图标，图标也会随加密备份和同步传递。
+
+**在第一次同步带自选图标的笔记本前，请先更新其他设备。** 旧开发版只接受 `path` 字段，可能拒绝含 `icon` 的笔记本修订。即使后来已恢复默认图标，历史中仍有这项字段。遇到此类兼容错误，请保留原库和备份，更新旧端后重试。
+
+笔记本没有整组加锁功能。需要私密记录时，请逐篇设置独立密码。本地保存、同步回放和备份恢复均会检查笔记本的格式，非法路径会触发整批回滚。
 
 路径用 `/` 分段，逐段去除首尾空格，区分大小写。最多 32 段，每段最多 128 个字符，整条路径最多 1,024 个 UTF-8 字节。拒绝空路径、空段（如 `a//b`）、`.`、`..`、控制字符和反斜杠。
 
@@ -150,6 +156,6 @@
 
 [同步封装](../../crates/suileaf-store/src/replication.rs)采用 `SLV1` 版本帧，封装修订元数据、对象密文和库绑定的认证标签，单帧上限 64 MiB。该帧在进入备份或网络前还需调用传输加密，避免暴露元数据。多条远端记录先下载到本地，再按父修订优先顺序通过 `apply_batch` 在同一事务内回放，校验失败则回滚整批。[冲突判定](../../crates/suileaf-store/src/conflict.rs)在完整批次回放后执行。有多个同等最近的共同祖先时保留冲突。
 
-本次在 macOS 运行 `cargo test -p suileaf-store --locked`，50 项通过，包括本机授权与撤销、空白库保留、跨设备多级文档、年与月复用、笔记本更名中途失败回滚、并发同名建本、双密码裁决、附件归属、删除分支的恢复和进度回执回滚。运行 `cargo clippy --locked -p suileaf-store --all-targets -- -D warnings` 通过。复核存储与备份联动时，在仓库根目录使用 Rust 工具链和平台原生构建工具，按[编码与验证规范](../05-maintenance/01-coding-standards.md)运行 `cargo test -p suileaf-store -p suileaf-backup`，使用临时库与合成内容。macOS 和 iOS 分别验证 Apple 平台 SQLCipher 构建及目录刷盘，Windows 验证重解析点与文件替换，Linux 验证文件锁和权限，Android 验证原生依赖、内存压力与进程回收。五端实测、跨设备恢复和真实云服务验收均须另行记录。
+本次在 macOS 运行 `cargo test -p suileaf-store --locked`，53 项通过，包括笔记本图标、并发改图标和隐藏祖先投影、本机授权与撤销、空白库保留、跨设备多级文档、年与月复用、笔记本更名中途失败回滚、并发同名建本、双密码裁决、附件归属、删除分支的恢复和进度回执回滚。运行 `cargo clippy --locked -p suileaf-store --all-targets -- -D warnings` 通过。复核存储与备份联动时，在仓库根目录使用 Rust 工具链和平台原生构建工具，按[编码与验证规范](../05-maintenance/01-coding-standards.md)运行 `cargo test -p suileaf-store -p suileaf-backup`，使用临时库与合成内容。macOS 和 iOS 分别验证 Apple 平台 SQLCipher 构建及目录刷盘，Windows 验证重解析点与文件替换，Linux 验证文件锁和权限，Android 验证原生依赖、内存压力与进程回收。五端实测、跨设备恢复和真实云服务验收均须另行记录。
 
 加密实现参考 [RustCrypto Argon2 0.5.3](https://docs.rs/argon2/0.5.3/argon2/)、[RustCrypto chacha20poly1305 0.10.1](https://docs.rs/chacha20poly1305/0.10.1/chacha20poly1305/) 和 [OWASP 口令存储指南](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id)，复核日期为 2026-12-29。
