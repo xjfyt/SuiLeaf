@@ -1,0 +1,39 @@
+# 岁笺 · SuiLeaf
+
+> **维护提示** — 产品入口、构建条件和验证状态发生变化时同步更新。
+> **最后验证** — 2026-12-29（初版实现，平台验证结果单独记录）
+
+岁笺是一款本地优先的个人日记和 Markdown 笔记应用，支持在同一份日记旁记录收支，也能维护一张自定义月表。无需注册。不开启同步即可写作、查询和备份。没有 Web 客户端、AI 服务或协作服务器。
+
+## 一、从一次记录开始
+
+打开岁笺就能写。用目录整理笔记，给笔记选一个日期就能写日记。在文中插入普通表格或引用一张可以筛选、计算的数据表。月末在收支表按分类或日期筛选，查看当前小计和全表合计。一个日期可以保留多篇日记。独立加锁的记录在常规搜索、汇总和明文导出中隐藏。
+
+- [首次使用与换机](docs/02-getting-started/01-first-use.md)　[隐私与同步配置](docs/03-config/01-privacy.md)
+- [思源导入](docs/04-modules/03-import.md)　[表格与公式](docs/04-modules/02-tables.md)　[备份与恢复](docs/04-modules/05-backup.md)
+- [界面与交互](docs/01-overview/02-interface.md)　[当前进度与限制](docs/08-progress/01-status.md)　[文档中心](docs/README.md)
+
+外观默认跟随设备，支持浅蓝白、深色 Abyss 和四种强调色。同步、导入、备份和外观集中在设置里。
+
+开发中的数据格式请先用副本核对。保留独立的原始资料、加密备份和离线恢复码。单篇密码另行保管。
+
+## 二、运行桌面端
+
+需要 Git、Rust 1.100.1、系统原生编译工具和对私有仓库 xjfyt/Folio 的读取权限。Cargo 从固定提交获取 CPUI、Markdown 和排版依赖。首次构建允许下载这些依赖。具体平台工具见[构建说明](docs/06-build/00-overview.md)。
+
+```sh
+git clone https://github.com/xjfyt/SuiLeaf.git
+cd SuiLeaf
+python3 scripts/install-git-hooks.py
+cargo run --locked -p suileaf-desktop
+```
+
+在开发环境指定绝对路径 `SUILEAF_HOME` 即可隔离桌面库。桌面源码共用 Windows、macOS、Linux 宿主，移动端通过同一个 Rust 库工作。
+
+| 桌面 | iOS | Android |
+| --- | --- | --- |
+| [Rust 与 CPUI](docs/11-hosts/01-desktop/01-overview.md) | [SwiftUI 与 UIKit](docs/11-hosts/02-ios/01-overview.md) | [Kotlin 原生界面](docs/11-hosts/03-android/01-overview.md) |
+
+## 三、参与开发
+
+从[架构与数据流](docs/01-overview/01-architecture.md)和[开发指引](AGENTS.md)开始。使用合成数据，避免将真实笔记、截图、日志、设备凭据和构建产物放入仓库。提交说明采用[中文事项格式](docs/00-doc-rules.md)，代码、对应测试和受影响文档一起维护。
