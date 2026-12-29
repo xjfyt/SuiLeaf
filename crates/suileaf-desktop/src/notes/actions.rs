@@ -3,6 +3,7 @@ use super::*;
 use anyhow::ensure;
 use plinth_markdown::note_links::{LinkSyntax, extract_references};
 use std::collections::HashSet;
+use unicode_segmentation::UnicodeSegmentation;
 
 fn tags(note: &Value) -> String {
     note["tags"]
@@ -49,6 +50,45 @@ fn references_note(body: &str, id: &str) -> bool {
 }
 
 impl Notes {
+    pub(super) fn edit_title(&mut self, ctx: &mut Ctx) {
+        self.editor.preedit("");
+        self.composing = false;
+        self.dragging = false;
+        self.editing_title = true;
+        ctx.set("noteTitle", s(&self.note, "title"));
+        ctx.focus("noteTitle");
+        ctx.form.select_all("noteTitle");
+    }
+
+    pub(super) fn set_icon(&mut self, ctx: &mut Ctx, icon: &str) -> Result<()> {
+        ensure!(
+            icon.len() <= 256
+                && !icon.chars().any(char::is_control)
+                && icon.graphemes(true).count() <= 1,
+            "请选择一个图标"
+        );
+        if self.drawer == Drawer::Details {
+            ctx.set("icon", icon);
+            return Ok(());
+        }
+        ensure!(self.drawer == Drawer::None, "请先关闭面板，再更改笔记图标");
+        if self.display_icon() == icon {
+            return Ok(());
+        }
+        if icon.is_empty() && self.id().is_empty() {
+            if let Some(fields) = self.note.as_object_mut() {
+                fields.remove("icon");
+            }
+        } else {
+            self.note["icon"] = json!(icon);
+        }
+        self.changed = Some(Instant::now());
+        if !self.editing_title {
+            self.save(ctx, false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn rename(&mut self, ctx: &mut Ctx, title: &str) -> Result<()> {
         let title = title.trim();
         ensure!(!title.chars().any(char::is_control), "标题不能含有控制字符");
@@ -85,18 +125,20 @@ impl Notes {
     }
 
     fn details(&mut self, ctx: &mut Ctx) {
-        for key in ["title", "path", "date", "icon"] {
-            ctx.set(key, s(&self.note, key));
-        }
+        ctx.set("title", s(&self.note, "title"));
+        ctx.set("date", self.date());
+        ctx.set("path", self.display_path());
+        ctx.set("icon", self.display_icon().into_owned());
         ctx.set("tags", tags(&self.note));
         ctx.focus("title");
         self.drawer = Drawer::Details;
     }
 
     pub(super) fn details_changed(&self, ctx: &Ctx) -> bool {
-        ["title", "path", "date", "icon"]
-            .iter()
-            .any(|key| ctx.field(key) != s(&self.note, key))
+        ctx.field("title") != s(&self.note, "title")
+            || ctx.field("date") != self.date()
+            || ctx.field("path").trim() != self.display_path().trim()
+            || ctx.field("icon") != self.display_icon()
             || ctx.field("tags") != tags(&self.note)
     }
 
@@ -108,7 +150,20 @@ impl Notes {
             "请输入有效日期，格式为 YYYY-MM-DD"
         );
         if self.details_changed(ctx) {
-            for key in ["title", "path", "date", "icon"] {
+            if ctx.field("path").trim() != self.display_path().trim() {
+                self.note["path"] = json!(ctx.field("path").trim());
+                // 明确改换笔记本时不沿用另一笔记本中父文档的身份。
+                if !s(&self.note, "parentId").is_empty() {
+                    self.note["parentId"] = Value::Null;
+                    self.draft_parent_rev.clear();
+                    self.parents.clear();
+                    self.projected_path = None;
+                }
+            }
+            if ctx.field("icon") != self.display_icon() {
+                self.note["icon"] = json!(ctx.field("icon").trim());
+            }
+            for key in ["title", "date"] {
                 let text = ctx.field(key);
                 if text != s(&self.note, key) {
                     self.note[key] = json!(text.trim());
@@ -316,6 +371,7 @@ impl Notes {
             );
             req =
                 json!({"op":"save","kind":"note","data":data,"password":ctx.field("setPassword")});
+            self.prepare_create(&mut req, self.drawer == Drawer::ProtectCopy);
             operation = Operation::CreateProtected;
         } else {
             self.save(ctx, false)?;
@@ -395,13 +451,17 @@ impl Notes {
             }
             "close" => self.dismiss(ctx),
             "more" => self.drawer(ctx, Drawer::More)?,
-            "editTitle" if self.drawer == Drawer::None => {
-                self.editor.preedit("");
-                self.composing = false;
-                self.dragging = false;
-                self.editing_title = true;
-                ctx.set("noteTitle", s(&self.note, "title"));
-                ctx.focus("noteTitle");
+            "editTitle" if self.drawer == Drawer::None => self.edit_title(ctx),
+            "pickIcon" if matches!(self.drawer, Drawer::None | Drawer::Details) => {
+                let icon = if self.drawer == Drawer::Details {
+                    ctx.field("icon").to_owned()
+                } else {
+                    self.display_icon().into_owned()
+                };
+                ctx.pick_icon(self.id(), self.rev(), &icon, self.icon_rect);
+            }
+            _ if self.drawer == Drawer::None && action.starts_with("parent:") => {
+                self.open_parent(ctx, action["parent:".len()..].parse()?)?;
             }
             "insert" => self.drawer(ctx, Drawer::Insert)?,
             "date" => ctx.go(Route::Calendar),

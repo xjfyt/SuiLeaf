@@ -2,6 +2,7 @@
 //! 只有保存回执可前移修订基线，任何错误都不会清空当前编辑器。
 mod actions;
 mod assets;
+mod hierarchy;
 mod media;
 mod panels;
 mod session;
@@ -43,6 +44,11 @@ pub struct Notes {
     note: Value,
     // 目录树指定的起始路径本身不构成一次编辑。
     draft_path: String,
+    // 新建时固定父文档修订。刷新导航标签不能替用户确认一个后来变动的父文档。
+    draft_parent_rev: String,
+    parents: Vec<(String, String)>,
+    projected_path: Option<String>,
+    icon_rect: Rect,
     editing_title: bool,
     retained_id: Option<String>,
     password: Option<Zeroizing<String>>,
@@ -123,6 +129,10 @@ impl Panel for Notes {
         self.open(ctx, route)
     }
 
+    fn sidebar_changed(&mut self, ctx: &mut Ctx) {
+        self.refresh_parents(ctx);
+    }
+
     fn leave(&mut self, ctx: &mut Ctx) -> Result<()> {
         if self.pending.is_some() {
             bail!("请等待当前操作结束");
@@ -141,7 +151,7 @@ impl Panel for Notes {
         }
         self.save(ctx, false)?;
         ctx.clear_fields();
-        ctx.open_note_id = None;
+        // 桌面会话在 leave 后收走新创建的 ID，以便从设置等页面返回这篇笔记。
         *self = Self::default();
         Ok(())
     }
@@ -196,8 +206,13 @@ impl Panel for Notes {
         if !self.note.is_object() {
             return Ok(());
         }
+        if let Input::Icon(icon) = input {
+            return self.set_icon(ctx, &icon);
+        }
         if self.editing_title {
             match &input {
+                // 弹层会恢复标题输入与选区，不抢先落盘仍在命名的草稿。
+                Input::Action(id) if id == "pickIcon" => return self.action(ctx, id),
                 Input::Key(Key::Named(NamedKey::Escape), _) => {
                     return self.finish_title(ctx, false);
                 }
@@ -207,9 +222,14 @@ impl Panel for Notes {
                     return self.finish_title(ctx, true);
                 }
                 Input::Submit(id) if id == "noteTitle" => return self.finish_title(ctx, true),
-                Input::Down(..) | Input::Drop(_) | Input::Action(_) => {
-                    self.finish_title(ctx, true)?
-                }
+                // 属于输入框的字符已由 form::handle 消费。余下的字符属于正文，
+                // 例如目录编辑结束后直接打字，必须先结束标题编辑再完整地转交。
+                Input::Down(..)
+                | Input::Drop(_)
+                | Input::Action(_)
+                | Input::Insert(_)
+                | Input::Paste(_)
+                | Input::Preedit(_) => self.finish_title(ctx, true)?,
                 Input::Rename(_) => bail!("请先结束当前标题编辑"),
                 _ => return Ok(()),
             }

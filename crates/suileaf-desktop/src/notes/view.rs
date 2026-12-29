@@ -1,6 +1,6 @@
 //! 版心随窗口自适应，宽屏限制行宽。正文与抽屉均不在绘制过程中请求本地服务。
 use super::*;
-use crate::theme;
+use crate::{emoji, library::fit, theme};
 use chrono::Datelike;
 use plinth_render::Faux;
 use unicode_segmentation::UnicodeSegmentation;
@@ -64,6 +64,90 @@ fn tool(ui: &mut Ui, r: Rect, id: &str, icon: &str, label: &str, selected: bool)
     ui.hit(r, id);
 }
 
+// 从当前文档向上量宽，只为屏幕能容纳的层级创建点击区。
+// 显示顺序仍从根到父项，动作使用原始层级，不以重名标题定位。
+fn breadcrumbs(ui: &mut Ui, area: Rect, path: &str, parents: &[(String, String)], date: &str) {
+    const FONT: f32 = 13.;
+    const GAP: f32 = 23.;
+    if area.w < 40. {
+        return;
+    }
+    let mut used = 0.;
+    let mut visible = Vec::new();
+    let mut folded = false;
+    let levels = parents
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(index, (_, title))| (Some(index), title.trim()))
+        .chain((!path.is_empty()).then_some((None, path)));
+    for (index, label) in levels {
+        let label = if label.is_empty() {
+            "未命名笔记"
+        } else {
+            label
+        };
+        let label = fit(ui, label, area.w.min(176.), FONT);
+        let width = ui.width(&label, FONT).ceil() + 2.;
+        let needed = width + if visible.is_empty() { 0. } else { GAP };
+        if used + needed > area.w {
+            folded = true;
+            break;
+        }
+        visible.push((index, label, width));
+        used += needed;
+    }
+    let mut x = area.x;
+    if folded && area.w - used >= GAP + 14. {
+        ui.label(Rect::new(x, area.y, 14., area.h), "…", FONT, theme::muted());
+        x += 14.;
+    }
+    for (index, label, width) in visible.into_iter().rev() {
+        if x > area.x {
+            ui.icon(
+                Rect::new(x + 6., area.y + (area.h - 11.) / 2., 11., 11.),
+                "chevron-right",
+                theme::muted(),
+            );
+            x += GAP;
+        }
+        let item = Rect::new(x, area.y, width, area.h);
+        let target = item.inset(-6., 3.);
+        let hovered = ui.hover(target);
+        if hovered {
+            ui.fill(target, theme::tint(), 8.);
+        }
+        let action = index.map_or_else(|| "details".to_owned(), |i| format!("parent:{i}"));
+        ui.hit(target, &action);
+        ui.label(
+            item,
+            &label,
+            FONT,
+            if hovered {
+                theme::accent()
+            } else {
+                theme::muted()
+            },
+        );
+        x += width;
+    }
+    if !date.is_empty() {
+        let label = if x > area.x {
+            format!("    ·    {date}")
+        } else {
+            date.to_owned()
+        };
+        let width = ui.width(&label, FONT).ceil() + 2.;
+        if x + width <= area.right() {
+            let item = Rect::new(x, area.y, width, area.h);
+            ui.label(item, &label, FONT, theme::muted());
+            if x == area.x {
+                ui.hit(item, "details");
+            }
+        }
+    }
+}
+
 impl Notes {
     pub(super) fn draw_locked(&self, ui: &mut Ui, area: Rect) {
         let box_ = Rect::new(
@@ -84,7 +168,8 @@ impl Notes {
         ui.link(row(311., 32.), "library", "返回笔记列表");
     }
 
-    fn heading(&self, ui: &mut Ui, r: Rect) {
+    fn heading(&mut self, ui: &mut Ui, r: Rect) {
+        self.icon_rect = Rect::new(r.x - 6., r.y + TITLE + 6., 40., 40.);
         let date = date_label(self.date());
         let name = s(&self.note, "title").trim();
         let use_date = name.is_empty()
@@ -110,36 +195,33 @@ impl Notes {
             );
             x += 25.;
         }
-        let mut path = s(&self.note, "path")
+        let mut path = self
+            .display_path()
             .trim_matches('/')
             .chars()
             .take(96)
             .collect::<String>()
             .replace('/', "  /  ");
-        if let Some((date, weekday)) = &date {
-            if !path.is_empty() {
-                path.push_str("    ·    ");
-            }
-            if !use_date {
-                path.push_str(date);
-                path.push_str("  ");
-            }
-            path.push_str(weekday);
+        // 空白日记在首次保存时才真正建树，此处仅预览拟归档的位置。
+        if self.id().is_empty()
+            && self.parents.is_empty()
+            && path.is_empty()
+            && let Ok(d) = NaiveDate::parse_from_str(self.date(), "%Y-%m-%d")
+        {
+            path = format!("日记  /  {:04}年  /  {}月", d.year(), d.month());
         }
-        if !path.is_empty() {
-            let crumb = Rect::new(x, y, (right - x - 30.).max(0.), HEIGHT);
-            ui.label(
-                crumb,
-                &path,
-                13.,
-                if ui.hover(crumb) {
-                    theme::accent()
-                } else {
-                    theme::muted()
-                },
-            );
-            ui.hit(crumb, "details");
-        }
+        let when = match &date {
+            Some((day, weekday)) if !use_date => format!("{day}  {weekday}"),
+            Some((_, weekday)) => weekday.clone(),
+            None => String::new(),
+        };
+        breadcrumbs(
+            ui,
+            Rect::new(x, y, (right - x - 18.).max(0.), HEIGHT),
+            &path,
+            &self.parents,
+            &when,
+        );
         let button = |index: f32| Rect::new(right + index * TOOL_WIDTH, y, TOOL_WIDTH - 2., HEIGHT);
         if self.querying() {
             tool(ui, button(0.), "exitQuery", "close", "退出", false);
@@ -163,29 +245,35 @@ impl Notes {
             self.drawer == Drawer::More,
         );
 
-        let title_rect = Rect::new(r.x, r.y + TITLE, r.w, 52.);
-        if self.editing_title {
-            ui.field(
-                Rect::new(title_rect.x - 12., title_rect.y, title_rect.w + 24., 52.),
-                "noteTitle",
-                "笔记标题",
-                false,
+        let target = self.icon_rect;
+        let icon = self.display_icon();
+        let icon = icon.trim();
+        let hovered = ui.hover(target);
+        if hovered {
+            ui.fill(target, theme::tint(), 11.);
+            ui.surface.tooltip = Some((target, "选择笔记图标".into()));
+        }
+        if !icon.is_empty() && icon.len() <= 256 {
+            emoji::paint(ui, target.inset(3., 3.), icon);
+        } else {
+            ui.icon(
+                target.inset(7., 7.),
+                "notes",
+                if hovered {
+                    theme::accent()
+                } else {
+                    theme::muted()
+                },
             );
+        }
+        ui.hit(target, "pickIcon");
+
+        let title_rect = Rect::new(target.right() + 12., r.y + TITLE, r.w - 46., 52.);
+        if self.editing_title {
+            ui.field(title_rect.inset(-12., 0.), "noteTitle", "未命名笔记", false);
             return;
         }
-        let icon = s(&self.note, "icon").trim();
-        let offset = if !icon.is_empty() && icon.chars().count() <= 4 {
-            ui.label(
-                Rect::new(r.x, title_rect.y, 36., 52.),
-                icon,
-                28.,
-                theme::ink(),
-            );
-            44.
-        } else {
-            0.
-        };
-        let text = fitted_title(ui, title, title_rect.w - offset, 28.);
+        let text = fitted_title(ui, title, title_rect.w, 28.);
         let color = if ui.hover(title_rect) {
             theme::accent()
         } else if name.is_empty() && date.is_none() {
@@ -193,17 +281,7 @@ impl Notes {
         } else {
             theme::ink()
         };
-        ui.bold(
-            Rect::new(
-                r.x + offset,
-                title_rect.y,
-                title_rect.w - offset,
-                title_rect.h,
-            ),
-            &text,
-            28.,
-            color,
-        );
+        ui.bold(title_rect, &text, 28., color);
         ui.hit(title_rect, "editTitle");
         if ui.hover(title_rect) {
             ui.surface.tooltip = Some((title_rect, "单击编辑标题".into()));
@@ -452,6 +530,58 @@ mod tests {
         let content = page(Rect::new(213., 0., 767., 646.));
         assert!(3. * TOOL_WIDTH + 300. < content.w);
         assert!(content.h - CONTENT - FOOTER > 460.);
+    }
+
+    #[test]
+    fn deep_breadcrumbs_and_icon_keep_distinct_hit_targets_during_title_entry() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("headings"))?;
+        let mut renderer =
+            plinth_render::Renderer::offscreen(980., 680., 1., theme::bg(), None, None)
+                .map_err(|err| anyhow!(err))?;
+        let mut note = Notes {
+            note: json!({"path":"日记", "date":"2026-03-08", "favorite":true}),
+            parents: (0..100)
+                .map(|i| (i.to_string(), "同名文档".to_owned()))
+                .collect(),
+            ..Notes::default()
+        };
+        let area = page(Rect::new(213., 0., 767., 680.));
+        for editing in [false, true] {
+            note.editing_title = editing;
+            let mut surface = Surface::default();
+            renderer.invalidate();
+            assert!(renderer.draw(|f| {
+                note.heading(
+                    &mut Ui {
+                        f,
+                        ctx: &mut ctx,
+                        surface: &mut surface,
+                    },
+                    area,
+                );
+            }));
+            let target = |id: &str| {
+                let hit = surface
+                    .hits
+                    .rect_of(&id.to_owned())
+                    .expect("缺少标题栏命中区");
+                let actual = surface.hits.at(hit.x + hit.w / 2., hit.y + hit.h / 2.);
+                assert_eq!(actual.map(String::as_str), Some(id));
+                hit
+            };
+            assert!(surface.hits.rect_of(&"parent:0".to_owned()).is_none());
+            assert!(target("parent:98").right() < target("parent:99").x);
+            assert!(target("parent:99").right() < target("insert").x);
+            let title = target(if editing {
+                "$field:noteTitle"
+            } else {
+                "editTitle"
+            });
+            assert!(target("pickIcon").right() <= title.x);
+            assert!(title.bottom() < area.y + CONTENT);
+        }
+        Ok(())
     }
 
     #[test]

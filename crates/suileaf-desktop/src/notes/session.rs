@@ -75,19 +75,17 @@ impl Notes {
         ctx.clear_fields();
         ctx.open_note_id = None;
         match route {
+            Route::New(None) => self.new_document(ctx, String::new(), None)?,
             Route::New(date) => self.note = empty(date),
-            Route::NewIn(path) => {
-                self.note = empty(None);
-                self.note["path"] = json!(path);
-                self.draft_path = path;
-            }
+            Route::NewIn(path) => self.new_document(ctx, path, None)?,
+            Route::NewChild { parent_id, path } => self.new_document(ctx, path, Some(parent_id))?,
             Route::Today => {
                 let date = Local::now().date_naive().to_string();
                 let today = ctx.call(json!({"op":"today","date":date}))?;
                 let entries = today["entries"].as_array().context("无法读取今天的日记")?;
                 if let Some(entry) = entries
                     .iter()
-                    .find(|n| n["locked"] != true && n["deleted"] != true)
+                    .find(|n| n["locked"] != true && n["deleted"] != true && n["conflict"] != true)
                 {
                     self.load(ctx, entry.clone(), s(entry, "id"), None)?;
                 } else {
@@ -112,6 +110,19 @@ impl Notes {
         Ok(())
     }
 
+    fn new_document(&mut self, ctx: &mut Ctx, path: String, parent: Option<String>) -> Result<()> {
+        let mut draft = empty(None);
+        draft["path"] = json!(path);
+        if let Some(id) = parent {
+            self.draft_parent_rev = self.read_parents(ctx, &id, &path, true)?;
+            draft["parentId"] = json!(id);
+        }
+        self.note = draft;
+        self.draft_path = path;
+        self.edit_title(ctx);
+        Ok(())
+    }
+
     fn load(
         &mut self,
         ctx: &mut Ctx,
@@ -133,6 +144,7 @@ impl Notes {
             ..Self::default()
         };
         ctx.open_note_id = Some(self.id().to_owned());
+        self.refresh_parents(ctx);
         self.load_previews(ctx);
         Ok(())
     }
@@ -161,6 +173,9 @@ impl Notes {
         if self.id().is_empty() && self.editor.text().is_empty() {
             let mut blank = empty(self.note["date"].as_str().map(str::to_owned));
             blank["path"] = json!(self.draft_path);
+            if !self.draft_parent_rev.is_empty() {
+                blank["parentId"] = self.note["parentId"].clone();
+            }
             if self.note == blank {
                 self.changed = None;
                 self.saved_revision = self.editor.revision();
@@ -178,6 +193,8 @@ impl Notes {
         if !copy && !self.id().is_empty() {
             req["id"] = json!(self.id());
             req["rev"] = json!(self.rev());
+        } else {
+            self.prepare_create(&mut req, copy);
         }
         let save_result = ctx.call(req).and_then(|n| {
             validate(&n, if copy { "" } else { self.id() }, self.locked())?;
@@ -189,7 +206,12 @@ impl Notes {
                 if let Some(fields) = note.as_object_mut() {
                     fields.remove("body");
                 }
+                let created = copy || self.id().is_empty();
                 self.note = note;
+                if created {
+                    self.draft_parent_rev.clear();
+                    self.refresh_parents(ctx);
+                }
                 ctx.open_note_id = Some(self.id().to_owned());
                 self.draft_path.clear();
                 self.saved_revision = self.editor.revision();

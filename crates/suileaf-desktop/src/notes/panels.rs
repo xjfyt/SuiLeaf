@@ -80,7 +80,9 @@ impl Notes {
         let r = Rect::new(inner.x, inner.y + 82., inner.w, (inner.h - 106.).max(0.));
         match self.drawer {
             Drawer::None => {}
-            Drawer::Details => details(ui, r),
+            Drawer::Details => {
+                self.icon_rect = details(ui, r, !s(&self.note, "parentId").is_empty());
+            }
             Drawer::Protect => protect(ui, r, self.locked()),
             Drawer::ProtectCopy => protect(ui, r, false),
             Drawer::Format => formats(ui, r, self.editor.is_source()),
@@ -114,7 +116,11 @@ impl Notes {
                     &[
                         "未保存的内容仍留在当前页面。",
                         "请重试保存，或保留原文并另存为副本。",
-                        "副本沿用当前保护方式，也可单独设置密码。",
+                        if s(&self.note, "parentId").is_empty() {
+                            "副本沿用当前保护方式，也可单独设置密码。"
+                        } else {
+                            "副本单独保存在笔记本内，不挂到父文档。"
+                        },
                     ],
                 );
                 ui.pill(row(r, 126., 38.), "protectCopy", "另存为加锁副本", false);
@@ -382,10 +388,19 @@ fn table_entry(ui: &mut Ui<'_, '_>, r: Rect, item: &Value, index: usize) {
     );
 }
 
-fn details(ui: &mut Ui<'_, '_>, r: Rect) {
+fn details(ui: &mut Ui<'_, '_>, r: Rect, child: bool) -> Rect {
+    let mut target = Rect::default();
     for (i, (id, title, hint)) in [
         ("title", "标题", "为笔记命名"),
-        ("path", "所属目录", "用 / 分隔层级"),
+        (
+            "path",
+            if child {
+                "笔记本 · 修改后将脱离父文档"
+            } else {
+                "笔记本"
+            },
+            "用 / 分隔层级",
+        ),
         ("tags", "标签", "用逗号分隔多个标签"),
         ("icon", "图标", "可填单个字符或表情"),
         ("date", "日记日期", "YYYY-MM-DD"),
@@ -395,7 +410,19 @@ fn details(ui: &mut Ui<'_, '_>, r: Rect) {
     {
         let y = i as f32 * 78.;
         ui.bold(row(r, y, 23.), title, 13., theme::ink());
-        ui.field(row(r, y + 26., 38.), id, hint, false);
+        let field = row(r, y + 26., 38.);
+        if id == "icon" {
+            target = Rect::new(field.right() - 82., field.y, 82., field.h);
+            ui.field(
+                Rect::new(field.x, field.y, field.w - 90., field.h),
+                id,
+                hint,
+                false,
+            );
+            ui.pill(target, "pickIcon", "选择图标", false);
+        } else {
+            ui.field(field, id, hint, false);
+        }
     }
     ui.label(
         row(r, 382., 22.),
@@ -404,6 +431,7 @@ fn details(ui: &mut Ui<'_, '_>, r: Rect) {
         theme::muted(),
     );
     ui.primary(row(r, r.h - 40., 40.), "apply", "保存信息");
+    target
 }
 
 fn protect(ui: &mut Ui<'_, '_>, r: Rect, locked: bool) {

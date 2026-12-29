@@ -38,8 +38,11 @@ fn leave_persists_committed_ime_only_and_preserves_stale_edits() -> Result<()> {
     n.event(&mut ctx, Input::Insert("今天晴朗".into()))?;
     n.leave(&mut ctx)?;
     let rows = ctx.call(json!({"op":"list","kind":"note"}))?;
-    let first = &rows[0];
-    ensure!(first["body"] == "今天晴朗" && first["date"] == date);
+    let first = rows
+        .as_array()
+        .and_then(|items| items.iter().find(|row| row["date"] == date))
+        .context("没有找到日期所对应的日记")?;
+    ensure!(first["body"] == "今天晴朗" && first["path"] == "日记");
     let id = s(first, "id").to_owned();
     n.enter(&mut ctx, Route::Note(id.clone()))?;
     n.event(&mut ctx, Input::Insert("清晨".into()))?;
@@ -213,7 +216,7 @@ fn directory_draft_inline_edit_and_tree_rename_share_one_note() -> Result<()> {
     ctx.set("noteTitle", "离开前更新");
     ctx.focus("");
     n.leave(&mut ctx)?;
-    ensure!(ctx.open_note_id.is_none());
+    ensure!(ctx.open_note_id.take() == Some(id.clone()));
     ensure!(ctx.call(json!({"op":"get","id":id}))?["title"] == "离开前更新");
     Ok(())
 }
@@ -238,5 +241,184 @@ fn insert_actions_distinguish_markdown_table_reference_and_ledger_entry() -> Res
     ensure!(n.editor.text().contains('|') && !n.editor.text().contains("![[table:"));
     n.event(&mut ctx, Input::Action("date".into()))?;
     ensure!(ctx.next.take() == Some(Route::Calendar));
+    Ok(())
+}
+
+// 真实页面先经共享表单处理键盘与组字，再由编辑器接收剩余事件。
+fn type_in(notes: &mut Notes, ctx: &mut Ctx, input: Input) -> Result<()> {
+    if let Some(input) = crate::form::handle(ctx, input)? {
+        notes.event(ctx, input)?;
+    }
+    Ok(())
+}
+
+fn enter(notes: &mut Notes, ctx: &mut Ctx) -> Result<()> {
+    type_in(
+        notes,
+        ctx,
+        Input::Key(Key::Named(NamedKey::Enter), ModifiersState::empty()),
+    )
+}
+
+#[test]
+fn title_then_body_in_three_levels_preserves_icons_and_parent_identity() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    let book = "旅行";
+    ctx.call(json!({"op":"createNotebook","path":book}))?;
+    let mut path = Vec::<String>::new();
+    for title in ["旅程", "沿江", "沿江"] {
+        let route = match path.last() {
+            Some(id) => Route::NewChild {
+                parent_id: id.clone(),
+                path: book.into(),
+            },
+            None => Route::NewIn(book.into()),
+        };
+        n.enter(&mut ctx, route)?;
+        ensure!(ctx.focused("noteTitle") && n.id().is_empty());
+        ensure!(n.parents.len() == path.len());
+        type_in(&mut n, &mut ctx, Input::Insert(title.into()))?;
+        n.event(&mut ctx, Input::Action("pickIcon".into()))?;
+        let request = ctx.icon_request.take().context("没有图标选择请求")?;
+        ensure!(request.id.is_empty() && request.rev.is_empty());
+        n.event(&mut ctx, Input::Icon("🧑‍🚀".into()))?;
+        ensure!(n.id().is_empty() && ctx.field("noteTitle") == title);
+        enter(&mut n, &mut ctx)?;
+        ensure!(!ctx.form.active() && !n.id().is_empty());
+        ensure!(n.note["title"] == title && n.note["icon"] == "🧑‍🚀");
+        ensure!(
+            n.note["path"] == book
+                && n.note["parentId"].as_str() == path.last().map(String::as_str)
+        );
+        type_in(&mut n, &mut ctx, Input::Insert("出门散步".into()))?;
+        n.leave(&mut ctx)?;
+        let id = ctx.open_note_id.take().context("创建的文档没有身份")?;
+        let saved = ctx.call(json!({"op":"get","id":id}))?;
+        ensure!(saved["title"] == title && saved["body"] == "出门散步");
+        path.push(id);
+    }
+    n.enter(&mut ctx, Route::Note(path[2].clone()))?;
+    n.event(&mut ctx, Input::Action("editTitle".into()))?;
+    type_in(&mut n, &mut ctx, Input::Insert("替换而非追加".into()))?;
+    enter(&mut n, &mut ctx)?;
+    ensure!(n.note["title"] == "替换而非追加");
+    n.event(&mut ctx, Input::Icon(String::new()))?;
+    let child = ctx.call(json!({"op":"get","id":path[2]}))?;
+    ensure!(s(&child, "icon").is_empty() && child["parentId"] == path[1]);
+    let parent = ctx.call(json!({"op":"get","id":path[1]}))?;
+    ctx.call(
+        json!({"op":"save","kind":"note","id":path[1],"rev":parent["rev"],
+        "data":{"body":"出门散步","title":"湖畔"}}),
+    )?;
+    n.sidebar_changed(&mut ctx);
+    ensure!(
+        n.parents
+            == vec![
+                (path[0].clone(), "旅程".to_owned()),
+                (path[1].clone(), "湖畔".to_owned())
+            ]
+    );
+    n.event(&mut ctx, Input::Action("parent:1".into()))?;
+    ensure!(ctx.next.take() == Some(Route::Note(path[1].clone())));
+    n.action(&mut ctx, "details")?;
+    n.event(&mut ctx, Input::Icon("🗺️".into()))?;
+    ensure!(ctx.field("icon") == "🗺️" && s(&n.note, "icon").is_empty());
+    ctx.set("path", "新笔记本");
+    n.action(&mut ctx, "apply")?;
+    let child = ctx.call(json!({"op":"get","id":path[2]}))?;
+    ensure!(child["parentId"].is_null() && child["path"] == "新笔记本" && child["icon"] == "🗺️");
+    Ok(())
+}
+
+#[test]
+fn empty_child_never_materializes_and_stale_parent_keeps_the_draft() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    let parent = ctx.call(json!({"op":"save","kind":"note","data":{"title":"树","body":""}}))?;
+    let id = s(&parent, "id").to_owned();
+    let route = Route::NewChild {
+        parent_id: id.clone(),
+        path: String::new(),
+    };
+    ensure!(
+        n.enter(
+            &mut ctx,
+            Route::NewChild {
+                parent_id: id.clone(),
+                path: "另一笔记本".into()
+            }
+        )
+        .is_err()
+    );
+    n.enter(&mut ctx, route.clone())?;
+    enter(&mut n, &mut ctx)?;
+    type_in(&mut n, &mut ctx, Input::Insert("短".into()))?;
+    type_in(
+        &mut n,
+        &mut ctx,
+        Input::Key(Key::Named(NamedKey::Backspace), ModifiersState::empty()),
+    )?;
+    n.leave(&mut ctx)?;
+    ensure!(
+        ctx.call(json!({"op":"list","kind":"note"}))?
+            .as_array()
+            .is_some_and(|a| a.len() == 1)
+    );
+    n.enter(&mut ctx, route.clone())?;
+    enter(&mut n, &mut ctx)?;
+    type_in(&mut n, &mut ctx, Input::Insert("略过标题直接写".into()))?;
+    ctx.call(json!({"op":"delete","id":id,"rev":parent["rev"]}))?;
+    n.sidebar_changed(&mut ctx);
+    ensure!(n.parents.is_empty() && n.open_parent(&mut ctx, 0).is_err());
+    ensure!(n.leave(&mut ctx).is_err());
+    ensure!(n.editor.text() == "略过标题直接写" && n.dirty() && n.failed);
+    n.action(&mut ctx, "saveFailed")?;
+    n.action(&mut ctx, "saveCopy")?;
+    ensure!(n.note["parentId"].is_null() && !n.id().is_empty());
+    ensure!(ctx.call(json!({"op":"get","id":n.id()}))?["body"] == "略过标题直接写");
+    n.leave(&mut ctx)?;
+    ensure!(n.enter(&mut ctx, route).is_err());
+    Ok(())
+}
+
+#[test]
+fn today_reuses_saved_entry_and_builds_periods_only_when_writing() -> Result<()> {
+    let (_root, mut ctx, mut n) = fixture()?;
+    n.enter(&mut ctx, Route::Today)?;
+    ensure!(!n.editing_title && !ctx.form.active());
+    n.leave(&mut ctx)?;
+    ensure!(ctx.call(json!({"op":"notebooks"}))? == json!([]));
+    n.enter(&mut ctx, Route::Today)?;
+    type_in(&mut n, &mut ctx, Input::Insert("今天的日记".into()))?;
+    n.action(&mut ctx, "save")?;
+    ensure!(n.note["path"] == "日记" && n.parents.len() == 2);
+    ensure!(n.note["parentId"] == n.parents[1].0);
+    let id = n.id().to_owned();
+    n.leave(&mut ctx)?;
+    n.enter(&mut ctx, Route::Today)?;
+    ensure!(n.editor.text() == "今天的日记" && n.id() == id && n.parents.len() == 2);
+    ensure!(
+        ctx.call(json!({"op":"list","kind":"note"}))?
+            .as_array()
+            .is_some_and(|a| a.len() == 3)
+    );
+    Ok(())
+}
+
+#[test]
+fn unavailable_imported_parent_never_reappears_as_a_folder_or_mutates_original_fields() -> Result<()>
+{
+    let (_root, mut ctx, mut n) = fixture()?;
+    n.note = json!({
+        "id":"child","parentId":"missing","siyuanId":"legacy",
+        "title":"正文","notebook":{"name":"读书"},"path":"读书/原祖先",
+        "icon":"1f331"
+    });
+    n.sidebar_changed(&mut ctx);
+    ensure!(n.parents.is_empty() && n.display_path() == "读书");
+    n.action(&mut ctx, "details")?;
+    ensure!(ctx.field("path") == "读书" && ctx.field("icon") == "🌱");
+    ensure!(!n.details_changed(&ctx));
+    n.action(&mut ctx, "apply")?;
+    ensure!(n.note["path"] == "读书/原祖先" && n.note["icon"] == "1f331");
     Ok(())
 }
