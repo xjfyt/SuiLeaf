@@ -129,6 +129,8 @@ impl View {
             } else {
                 macwindow::set_dark(&self.window, theme::dark());
             }
+            // winit 同时跟踪系统绿灯和快捷键触发的全屏。普通缩放仍需避开窗口按钮。
+            shell.surface.mac_fullscreen = self.window.fullscreen().is_some();
             shell.surface.reduced_motion = macwindow::reduced_motion();
             shell.surface.increased_contrast = macwindow::increased_contrast();
             shell.surface.reduced_transparency =
@@ -217,9 +219,8 @@ impl View {
                 *dragging = false;
                 self.renderer.set_foreground(focused);
                 shell.focus(focused);
-                if !focused {
-                    self.paint(shell);
-                }
+                // 先执行失焦遮挡或返回时的过期检查，再立即提交对应画面。
+                self.paint(shell);
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
@@ -234,7 +235,8 @@ impl View {
                     shell.surface.native_sidebar = false;
                 }
                 if !occluded {
-                    shell.ctx.redraw();
+                    // 切换桌面时可能先收到聚焦事件，那时窗口仍被完全遮住。
+                    self.paint(shell);
                 }
             }
             WindowEvent::ThemeChanged(mode) => {

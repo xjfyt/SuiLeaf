@@ -76,10 +76,6 @@ pub(crate) fn backdrop(ui: &mut Ui, r: Rect) {
 
 fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: [bool; 2]) {
     let apple = cfg!(target_os = "macos");
-    // 红绿灯在标题栏左侧。将返回、前进和常用操作收进同一工具栏，目录从下一行开始。
-    let width = if apple { 28. } else { 36. };
-    let bar = Rect::new(r.right() - 4. * width - 13., 8., 4. * width + 4., 36.);
-    ui.glass(bar, 18.);
     let slots = [
         (
             "$back",
@@ -98,6 +94,19 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: 
         ("$search", "search", "搜索   ⌘ P", "搜索   Ctrl P", true),
         ("$new", "write", "新建笔记   ⌘ N", "新建笔记   Ctrl N", true),
     ];
+    // 窗口模式给红绿灯留位。全屏时左右边距与下方设置按钮对齐。
+    let settings = Rect::new(r.x + 9., r.bottom() - 47., r.w - 18., 35.);
+    let count = slots.len() as f32;
+    let width = if ui.surface.mac_fullscreen {
+        (settings.w - 4.) / count
+    } else if apple {
+        28.
+    } else {
+        36.
+    };
+    let span = count * width + 4.;
+    let bar = Rect::new(settings.right() - span, r.y + 1., span, 36.);
+    ui.glass(bar, 18.);
     for (i, (id, icon, mac, other, enabled)) in slots.into_iter().enumerate() {
         let rect = Rect::new(bar.x + 2. + i as f32 * width, bar.y + 1., width, 34.);
         if enabled {
@@ -108,7 +117,6 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: 
             ui.icon(glyph, icon, theme::muted().alpha(0.45));
         }
     }
-    let settings = Rect::new(r.x + 9., r.bottom() - 47., r.w - 18., 35.);
     tree.draw(ui, Rect::new(r.x, 52., r.w, settings.y - 59.), route);
     ui.hit(settings, "$settings");
     let active = matches!(route, Route::Settings | Route::Conflicts | Route::Trash);

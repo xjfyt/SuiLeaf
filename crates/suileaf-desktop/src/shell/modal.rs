@@ -30,6 +30,7 @@ impl Underlay {
         }
         let mut surface = Surface {
             native_sidebar: ui.surface.native_sidebar,
+            mac_fullscreen: ui.surface.mac_fullscreen,
             reduced_transparency: ui.surface.reduced_transparency,
             increased_contrast: ui.surface.increased_contrast,
             reduced_motion: true,

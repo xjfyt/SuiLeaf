@@ -167,6 +167,7 @@ pub struct Surface {
     pub increased_contrast: bool,
     pub reduced_motion: bool,
     pub native_sidebar: bool,
+    pub mac_fullscreen: bool,
     pub interactive: bool,
     pub next_frame: Option<Instant>,
     pub hover_since: Option<Instant>,

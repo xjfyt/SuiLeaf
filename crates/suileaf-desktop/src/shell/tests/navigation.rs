@@ -14,6 +14,76 @@ fn arrow(app: &mut Shell, key: NamedKey, mods: ModifiersState) -> Result<()> {
 }
 
 #[test]
+fn focus_loss_covers_the_whole_page_without_a_splash_and_restores_the_draft() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    let id = note(&mut app, "正文")?;
+    app.navigate(Route::Note(id.clone()))?;
+    app.dispatch(Input::Insert("草稿".into()))?;
+    let mut renderer = Renderer::offscreen(980., 680., 1., crate::theme::bg(), None, None)
+        .map_err(|e| anyhow!(e))?;
+    for focused in [true, false, true] {
+        app.focus(focused);
+        assert!(renderer.draw(|frame| app.draw(frame)));
+        let pixels = &renderer.image().context("无法读取窗口画面")?.pixels;
+        assert_eq!(pixels.iter().all(|&p| p == pixels[0]), !focused);
+        assert_eq!(app.surface.hits.is_empty(), !focused);
+    }
+    app.dispatch(Input::Insert("续写".into()))?;
+    app.navigate(Route::Settings)?;
+    assert_eq!(
+        app.ctx.call(json!({"op":"get","id":id}))?["body"],
+        "草稿续写正文"
+    );
+    Ok(())
+}
+
+#[test]
+fn fullscreen_toolbar_reclaims_the_window_control_area_and_restores_it_on_exit() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
+    settle(&mut app)?;
+    for title in ["一", "二", "三"] {
+        let id = note(&mut app, title)?;
+        app.navigate(Route::Note(id))?;
+    }
+    app.travel(Direction::Back)?;
+    for (fullscreen, name) in [(true, "fullscreen"), (false, "window-restored")] {
+        app.surface.mac_fullscreen = fullscreen;
+        snapshot(&mut app, name)?;
+        let mut rects = Vec::new();
+        for id in ["$back", "$forward", "$search", "$new"] {
+            let r = app
+                .surface
+                .hits
+                .rect_of(&id.to_owned())
+                .context("工具栏按钮缺失")?;
+            assert_eq!(
+                app.surface
+                    .hits
+                    .at(r.x + r.w / 2., r.y + r.h / 2.)
+                    .map(String::as_str),
+                Some(id)
+            );
+            rects.push(r);
+        }
+        assert!(
+            rects
+                .windows(2)
+                .all(|w| w[0].right() == w[1].x && w[0].w == w[1].w)
+        );
+        if fullscreen {
+            assert_eq!(rects[0].x - 7., SIDEBAR - rects[3].right());
+            assert!(rects[0].w >= 44.);
+        } else if cfg!(target_os = "macos") {
+            assert!(rects[0].x >= 90.);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn history_tracks_the_saved_id_and_selection_across_search_and_branches() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;

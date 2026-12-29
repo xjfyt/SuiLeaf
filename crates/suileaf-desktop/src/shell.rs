@@ -647,10 +647,7 @@ impl Shell {
         };
         ui.fill(area, crate::theme::bg(), 0.);
         if obscured {
-            ui.logo(
-                Rect::new(area.w / 2. - 28., area.h / 2. - 28., 56., 56.),
-                crate::theme::accent(),
-            );
+            // 失焦或等待锁定时只保留不透明底色，切回时不闪现启动标志。
             return;
         }
         if self.guarded.is_some() {
