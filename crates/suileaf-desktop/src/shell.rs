@@ -1,0 +1,505 @@
+//! 跨平台桌面会话。离开页面要先确认草稿安全，且仅由发起请求的页面消费回执。
+#[cfg(test)]
+mod tests;
+
+use std::time::{Duration, Instant};
+
+use crate::navigation::{self, SIDEBAR};
+use crate::tree::SidebarTree;
+use crate::ui::*;
+use crate::{form, library::Library, lock::Lock, notes::Notes, settings::Settings, sheets::Sheets};
+
+const IDLE: Duration = Duration::from_secs(10 * 60);
+const REAUTH: &str = "$resume";
+const UNLOCK: &str = "screen-password";
+
+fn panel_for(route: &Route) -> Box<dyn Panel> {
+    match route {
+        Route::Lock => Box::<Lock>::default(),
+        Route::Today | Route::Note(_) | Route::New(_) | Route::NewIn(_) => Box::<Notes>::default(),
+        Route::Calendar | Route::Library | Route::Search => Box::<Library>::default(),
+        Route::Ledger { .. } | Route::Sheets | Route::Table(_) => Box::<Sheets>::default(),
+        Route::Rename(..) | Route::RenameNotebook { .. } => unreachable!("改名不创建独立页面"),
+        Route::Settings | Route::Trash | Route::Conflicts | Route::Bootstrap => {
+            Box::<Settings>::default()
+        }
+    }
+}
+
+pub struct Shell {
+    pub ctx: Ctx,
+    pub surface: Surface,
+    panel: Box<dyn Panel>,
+    tree: SidebarTree,
+    route: Route,
+    last_action: Instant,
+    next_tick: Instant,
+    next_sync: Instant,
+    progress: bool,
+    privacy: bool,
+    // 页面草稿无法离开时单独覆盖表单。重新验证库口令之前，不提供任何导航入口。
+    guarded: Option<form::Form>,
+    lock_after_job: bool,
+}
+
+impl Shell {
+    pub fn new(mut ctx: Ctx) -> Result<Self> {
+        let route = Route::Lock;
+        let mut panel = panel_for(&route);
+        panel.enter(&mut ctx, route.clone())?;
+        let now = Instant::now();
+        Ok(Self {
+            ctx,
+            panel,
+            tree: SidebarTree::default(),
+            route,
+            surface: Surface::default(),
+            last_action: now,
+            next_tick: now + Duration::from_secs(1),
+            next_sync: now,
+            progress: false,
+            privacy: false,
+            guarded: None,
+            lock_after_job: false,
+        })
+    }
+
+    fn navigate(&mut self, route: Route) -> Result<()> {
+        if self.ctx.busy() {
+            bail!("操作仍在进行，请稍后再试");
+        }
+        if !route.full() && self.ctx.status["unlocked"] != true {
+            bail!("请先解锁笔记库");
+        }
+        if let Route::Rename(id, title) = route {
+            if self.ctx.open_note_id.as_deref() != Some(&id) {
+                bail!("文档已经切换，请重新选择");
+            }
+            self.panel.event(&mut self.ctx, Input::Rename(title))?;
+            return self.refresh_tree();
+        }
+        let previous = self.ctx.open_note_id.clone();
+        self.panel.leave(&mut self.ctx)?;
+        self.tree.cancel(&mut self.ctx);
+        let mut rename_result = Ok(());
+        let route = if let Route::RenameNotebook {
+            path,
+            new_path,
+            rev,
+        } = route
+        {
+            // 先落盘当前页，再按原修订改名。无论成功或失败都从库重读，避免沿用旧路径或修订。
+            let result = self
+                .ctx
+                .call(json!({"op":"renameNotebook","path":path,"newPath":new_path,"rev":rev}));
+            let mut reopen = previous
+                .clone()
+                .map(Route::Note)
+                .unwrap_or_else(|| self.route.clone());
+            match result {
+                Ok(info) => {
+                    if let Route::NewIn(ref mut p) = reopen
+                        && (*p == path
+                            || p.strip_prefix(&path)
+                                .is_some_and(|tail| tail.starts_with('/')))
+                    {
+                        *p = format!("{}{}", new_path, &p[path.len()..]);
+                    }
+                    let skipped = ["skippedLocked", "skippedConflicts", "skippedDeleted"]
+                        .iter()
+                        .any(|k| info[*k].as_u64().is_some_and(|n| n > 0));
+                    self.ctx.toast(if skipped {
+                        "笔记本已改名，库内加锁、冲突或已删除的内容未改动"
+                    } else {
+                        "已重命名笔记本"
+                    });
+                }
+                Err(error) => rename_result = Err(error),
+            }
+            reopen
+        } else {
+            route
+        };
+        match &route {
+            Route::Lock => {
+                self.ctx.status = self.ctx.call(json!({"op":"lock"}))?;
+                self.tree = SidebarTree::default();
+                self.ctx.sidebar_dirty = true;
+                self.ctx.return_note = None;
+            }
+            Route::Table(_)
+            | Route::Ledger { .. }
+            | Route::Settings
+            | Route::Trash
+            | Route::Conflicts => {
+                if previous.is_some() {
+                    self.ctx.return_note = previous;
+                }
+            }
+            _ => self.ctx.return_note = None,
+        }
+        self.ctx.open_note_id = None;
+        self.surface.reset();
+        self.surface.hover_since = None;
+        let notice = self.ctx.notice.take();
+        self.ctx.reset();
+        if route != Route::Lock {
+            self.ctx.notice = notice.filter(|n| !n.error);
+        }
+        self.panel = panel_for(&route);
+        self.route = route.clone();
+        self.panel.enter(&mut self.ctx, route)?;
+        self.refresh_tree()?;
+        rename_result
+    }
+
+    fn refresh_tree(&mut self) -> Result<()> {
+        if !self.ctx.busy()
+            && !self.route.full()
+            && self.guarded.is_none()
+            && self.ctx.sidebar_dirty
+        {
+            self.ctx.sidebar_dirty = false;
+            self.tree.refresh(&mut self.ctx)?;
+        }
+        Ok(())
+    }
+
+    fn open_requested(&mut self) -> Result<()> {
+        if let Some(route) = self.ctx.next.take() {
+            self.navigate(route)?;
+        }
+        Ok(())
+    }
+
+    pub fn activity(&mut self) {
+        self.last_action = Instant::now();
+    }
+
+    pub fn obscured(&self) -> bool {
+        self.privacy || self.lock_after_job
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn show_sidebar(&self) -> bool {
+        !self.obscured() && self.guarded.is_none() && !self.route.full()
+    }
+
+    pub fn focus(&mut self, focused: bool) {
+        self.privacy = !focused;
+        self.ctx.mods = Default::default();
+        if !focused {
+            self.surface.hover_since = None;
+            self.panel.blur();
+            self.surface.reset();
+        } else {
+            if self.last_action.elapsed() >= IDLE {
+                self.lock();
+            }
+            self.next_sync = Instant::now();
+        }
+        self.ctx.redraw();
+    }
+
+    pub fn lock(&mut self) {
+        if self.ctx.busy() {
+            self.lock_after_job = true;
+            self.ctx.redraw();
+            return;
+        }
+        self.lock_after_job = false;
+        self.activity();
+        if self.guarded.is_some() {
+            self.ctx.clear_fields();
+            self.ctx.focus(UNLOCK);
+            return;
+        }
+        if self.ctx.status["unlocked"] == true {
+            if self.navigate(Route::Lock).is_err() {
+                self.panel.blur();
+                self.guarded = Some(std::mem::take(&mut self.ctx.form));
+                self.ctx.next = None;
+                self.ctx.notice = None;
+                self.ctx.focus(UNLOCK);
+                self.surface.reset();
+            }
+        } else if self.route.full() {
+            let _ = self.navigate(Route::Lock);
+        }
+    }
+
+    pub fn close(&mut self) -> Result<()> {
+        if self.ctx.busy() {
+            bail!("请等待当前任务完成后再退出");
+        }
+        if self.guarded.is_some() {
+            bail!("仍有未保存的改动，请先解锁");
+        }
+        self.panel.leave(&mut self.ctx)?;
+        self.ctx.call(json!({"op":"lock"}))?;
+        Ok(())
+    }
+
+    pub fn dispatch(&mut self, event: Input) -> Result<()> {
+        // 背景窗口仍可接收服务回执，迟到的组合输入、粘贴和文件拖入不能修改草稿。
+        if self.ctx.busy() || (self.obscured() && !matches!(event, Input::Done(..))) {
+            return Ok(());
+        }
+        self.ctx.redraw();
+        if let Some(input) = form::handle(&mut self.ctx, event)? {
+            if self.guarded.is_some() {
+                match input {
+                    Input::Action(cmd) if cmd == "$resume" => self.verify()?,
+                    Input::Submit(id) if id == UNLOCK => self.verify()?,
+                    Input::Done(token, result) if token == REAUTH => {
+                        self.ctx.focus(UNLOCK);
+                        result?;
+                        self.ctx.form = self.guarded.take().unwrap_or_default();
+                        self.ctx.notice = None;
+                        self.ctx.error("已恢复未提交的内容，请先保存或取消改动");
+                        self.activity();
+                    }
+                    _ => {}
+                }
+            } else if !self.route.full() && self.tree.owns(&self.ctx, &input) {
+                self.tree.event(&mut self.ctx, input)?;
+            } else {
+                self.panel.event(&mut self.ctx, input)?;
+            }
+        }
+        self.open_requested()?;
+        self.refresh_tree()
+    }
+
+    fn verify(&mut self) -> Result<()> {
+        let req = json!({"op":"verifyPassword","password":self.ctx.field(UNLOCK)});
+        self.ctx.clear_fields();
+        self.ctx.start(REAUTH, req)
+    }
+
+    pub fn tab(&mut self, reverse: bool) -> bool {
+        self.ctx.form.active() && self.surface.tab(&mut self.ctx, reverse)
+    }
+
+    pub fn shortcut(&mut self, key: &str) -> Result<bool> {
+        if self.guarded.is_some() || self.obscured() {
+            return Ok(false);
+        }
+        if key == "l" && self.ctx.status["unlocked"] == true {
+            self.lock();
+            return Ok(true);
+        }
+        if self.route.full() || self.ctx.busy() {
+            return Ok(false);
+        }
+        let route = match key {
+            "n" => Route::New(None),
+            "p" => Route::Search,
+            "," => Route::Settings,
+            _ => return Ok(false),
+        };
+        self.navigate(route)?;
+        Ok(true)
+    }
+
+    pub fn press(&mut self, x: f32, y: f32) -> Result<bool> {
+        if self.obscured() || self.ctx.busy() {
+            return Ok(false);
+        }
+        self.ctx.redraw();
+        let shift = self.ctx.mods.shift_key();
+        let hit = self.surface.hits.at(x, y).cloned();
+        if self.guarded.is_none()
+            && !self.route.full()
+            && !hit
+                .as_deref()
+                .is_some_and(|id| id.starts_with("tree.") || id.starts_with("$field:tree."))
+        {
+            self.tree.cancel(&mut self.ctx);
+        }
+        if let Some(id) = hit.as_deref().and_then(|id| id.strip_prefix("$field:")) {
+            self.ctx.form.click(id, x, shift);
+            return Ok(false);
+        }
+        if hit.as_deref() == Some("$dismiss") {
+            self.ctx.notice = None;
+            return Ok(false);
+        }
+        if self.guarded.is_some() {
+            if hit.as_deref() == Some("$resume") {
+                self.verify()?;
+            }
+            return Ok(false);
+        }
+        if let Some(id) = hit {
+            if !self.route.full() && id.starts_with('$') {
+                return self.action(&id).map(|_| false);
+            }
+            self.dispatch(Input::Action(id))?;
+            Ok(false)
+        } else {
+            self.ctx.focus("");
+            self.dispatch(Input::Down(x, y, shift))?;
+            Ok(true)
+        }
+    }
+
+    fn action(&mut self, id: &str) -> Result<()> {
+        let route = match id {
+            "$today" => Route::Today,
+            "$new" => Route::New(None),
+            "$settings" => Route::Settings,
+            "$search" => Route::Search,
+            "$trash" => Route::Trash,
+            "$conflicts" => Route::Conflicts,
+            "$lock" => {
+                self.lock();
+                return Ok(());
+            }
+            "$sync" => {
+                self.ctx.status = self.ctx.call(json!({"op":"sync"}))?;
+                self.ctx.redraw();
+                return Ok(());
+            }
+            _ => return Ok(()),
+        };
+        self.navigate(route)
+    }
+
+    pub fn pump(&mut self) -> Result<()> {
+        let now = Instant::now();
+        if self.surface.next_frame.is_some_and(|target| target <= now) {
+            self.surface.next_frame = None;
+            self.ctx.redraw();
+        }
+        let progress = self.ctx.show_progress();
+        if progress != self.progress {
+            self.progress = progress;
+            self.ctx.redraw();
+        }
+        if let Some(input) = self.ctx.poll() {
+            self.ctx.redraw();
+            self.progress = false;
+            // 先同步当前解锁状态，再让回执决定是否进入受保护页面。
+            let refresh = self.ctx.refresh(false);
+            let dispatch = self.dispatch(input);
+            if self.lock_after_job || self.last_action.elapsed() >= IDLE {
+                self.lock();
+            }
+            refresh?;
+            dispatch?;
+        }
+        if self.ctx.notice.as_ref().is_some_and(|n| n.expires <= now) {
+            self.ctx.notice = None;
+            self.ctx.redraw();
+        }
+        if now >= self.next_tick {
+            self.next_tick = now + Duration::from_secs(1);
+            if self.last_action.elapsed() >= IDLE {
+                self.lock();
+            }
+            if !self.ctx.busy() && self.guarded.is_none() {
+                self.panel.event(&mut self.ctx, Input::Tick)?;
+                self.open_requested()?;
+                if self.ctx.busy() {
+                    return Ok(());
+                }
+                if !self.route.full() && !self.privacy && now >= self.next_sync {
+                    self.next_sync = now + Duration::from_secs(30);
+                    self.ctx.refresh(true)?;
+                } else if self.ctx.check_status || self.ctx.status["syncing"] == true {
+                    self.ctx.refresh(false)?;
+                }
+                self.refresh_tree()?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn wake_at(&self) -> Instant {
+        let paint = self
+            .surface
+            .next_frame
+            .unwrap_or(self.next_tick)
+            .min(self.next_tick);
+        if self.ctx.busy() {
+            paint.min(Instant::now() + Duration::from_millis(35))
+        } else {
+            paint
+        }
+    }
+
+    pub fn draw(&mut self, f: &mut Frame) {
+        let obscured = self.obscured();
+        self.surface.reset();
+        let area = f.bounds();
+        let mut ui = Ui {
+            ctx: &mut self.ctx,
+            f,
+            surface: &mut self.surface,
+        };
+        ui.fill(area, crate::theme::bg(), 0.);
+        if obscured {
+            ui.logo(
+                Rect::new(area.w / 2. - 28., area.h / 2. - 62., 56., 56.),
+                crate::theme::accent(),
+            );
+            ui.center(
+                Rect::new(0., area.h / 2. + 8., area.w, 34.),
+                "岁笺   SuiLeaf",
+                19.,
+                crate::theme::accent(),
+            );
+            return;
+        }
+        if self.guarded.is_some() {
+            let r = Rect::new(area.w / 2. - 180., area.h / 2. - 120., 360., 240.);
+            ui.bold(
+                Rect::new(r.x, r.y, r.w, 43.),
+                "已遮挡未保存的改动",
+                23.,
+                crate::theme::ink(),
+            );
+            ui.label(
+                Rect::new(r.x, r.y + 51., r.w, 26.),
+                "输入主密码继续处理未提交的内容。",
+                14.,
+                crate::theme::muted(),
+            );
+            ui.field(Rect::new(r.x, r.y + 98., r.w, 43.), UNLOCK, "主密码", true);
+            ui.primary(Rect::new(r.x, r.y + 157., r.w, 43.), "$resume", "继续编辑");
+        } else if self.route.full() {
+            self.panel.draw(&mut ui, area);
+        } else {
+            navigation::sidebar(&mut ui, area, &self.route, &mut self.tree);
+            let body = Rect::new(SIDEBAR, 0., (area.w - SIDEBAR).max(0.), area.h);
+            self.panel.draw(&mut ui, body);
+        }
+        if !ui.ctx.busy() && ui.ctx.notice.is_none() {
+            ui.explain_hover(area);
+        }
+        overlays(&mut ui, area, self.progress);
+    }
+}
+
+fn overlays(ui: &mut Ui, area: Rect, progress: bool) {
+    if progress {
+        ui.fill(area, crate::theme::bg().alpha(0.56), 0.);
+        let r = Rect::new(area.w / 2. - 95., area.h / 2. - 24., 190., 48.);
+        ui.fill(r, Color::hex(0x18304a), 9.);
+        ui.center(r, "正在处理，请稍候…", 14., WHITE);
+    } else if let Some(n) = ui.ctx.notice.as_ref() {
+        let text = n.text.replace(['\r', '\n'], " ");
+        let color = if n.error {
+            Color::hex(0xaf3740)
+        } else {
+            Color::hex(0x18304a)
+        };
+        let width = (ui.width(&text, 13.) + 58.).clamp(190., (area.w - 30.).max(190.));
+        let r = Rect::new((area.w - width) / 2., area.h - 88., width, 40.);
+        ui.fill(r, color, 9.);
+        ui.label(Rect::new(r.x + 15., r.y, r.w - 45., r.h), &text, 13., WHITE);
+        ui.center(Rect::new(r.right() - 34., r.y, 30., r.h), "×", 17., WHITE);
+        ui.hit(r, "$dismiss");
+    }
+}
