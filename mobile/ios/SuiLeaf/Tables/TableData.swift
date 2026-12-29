@@ -25,7 +25,8 @@ enum TableData {
     static func noteTables(_ tables: [Object], matching query: String) -> [Object] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return tables.filter { table in
-            guard !table.string("id").isEmpty, !table.flag("deleted"), !table.flag("locked"),
+            guard !table.string("id").isEmpty, table.string("id") != "ledger",
+                  !table.flag("deleted"), !table.flag("locked"),
                   !table.flag("conflict") else { return false }
             return term.isEmpty || title(table).localizedStandardContains(term)
                 || table.string("title").localizedStandardContains(term)

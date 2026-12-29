@@ -1,12 +1,5 @@
 import SwiftUI
 
-private struct NotebookSearch: Equatable {
-    let text: String
-    let generation: Int
-    let epoch: Int
-    let sealed: Bool
-}
-
 struct NotebookView: View {
     @EnvironmentObject private var model: SuiModel
     @Environment(\.dismiss) private var dismiss
@@ -14,10 +7,7 @@ struct NotebookView: View {
     @State private var path: [String] = []
     @State private var expansion: [String: Bool] = [:]
     @State private var tag = ""
-    @State private var text = ""
-    @State private var completed: NotebookSearch?
-    @State private var matchingRevisions: [String: String] = [:]
-    @State private var failure: String?
+    @State private var searching = false
     @State private var openedTable: String?
     @State private var showingSettings = false
     @State private var importing = false
@@ -29,41 +19,30 @@ struct NotebookView: View {
     @State private var changingIcon = false
 
     private var scope: NotebookScope { path.isEmpty ? filter : .tree }
-    private var search: NotebookSearch {
-        NotebookSearch(text: text.trimmingCharacters(in: .whitespacesAndNewlines),
-                       generation: model.generation, epoch: model.sessionEpoch, sealed: scope == .sealed)
-    }
 
     var body: some View {
-        let request = search
-        let searching = !request.text.isEmpty
-        let index = NotebookIndex(model.notes, scope: scope, path: path, tag: tag,
-                                  matches: searching ? matchingRevisions : nil, notebooks: model.notebooks)
+        let index = NotebookIndex(model.notes, scope: scope, path: path, tag: tag, notebooks: model.notebooks)
         NavigationStack {
             List {
+                Button { searching = true } label: {
+                    Label("搜索笔记", systemImage: "magnifyingglass")
+                        .font(.body).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .padding(.horizontal, 16).contentShape(Capsule())
+                }
+                .leafGlassSurface(radius: 24, interactive: true)
+                .buttonStyle(LeafPressStyle(row: true))
+                .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
+                .keyboardShortcut("p")
                 if !path.isEmpty {
                     breadcrumbs
                         .listRowInsets(EdgeInsets()).listRowBackground(Color.clear)
                 }
                 if !tag.isEmpty || filter != .recent { activeFilter }
-                if scope == .sealed && searching {
-                    ContentUnavailableView {
-                        Label("锁定内容不参与检索", systemImage: "lock.shield")
-                    } actions: {
-                        Button("查看加锁列表") { text = "" }.leafGlassAction()
-                    }.listRowBackground(Color.clear)
-                } else if searching && completed != request {
-                    ProgressView("正在本机查找").tint(Color.pine)
-                        .frame(maxWidth: .infinity).listRowBackground(Color.clear)
-                } else if searching, let failure {
-                    Label(failure, systemImage: "exclamationmark.circle")
-                        .font(.callout).foregroundStyle(.secondary).listRowBackground(Color.surface)
-                } else {
-                    if !searching && filter == .recent && tag.isEmpty {
-                        NotebookDirectory(path: $path, folders: index.folders)
-                    }
-                    listing(index)
+                if filter == .recent && tag.isEmpty {
+                    NotebookDirectory(path: $path, folders: index.folders)
                 }
+                listing(index)
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(14)
@@ -71,7 +50,6 @@ struct NotebookView: View {
             .scrollContentBackground(.hidden).background(Color.paper)
             .navigationTitle("文档")
             .navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索标题、正文、日期或标签")
             .autocorrectionDisabled()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -86,7 +64,17 @@ struct NotebookView: View {
                 }
             }
             .navigationDestination(item: $openedTable) { id in TableDetailView(tableID: id) }
-            .navigationDestination(isPresented: $showingSettings) { SettingsView() }
+            .sheet(isPresented: $showingSettings) {
+                NavigationStack { SettingsView() }
+                    .presentationDragIndicator(.visible)
+                    .leafAppearance(model.appearance)
+                    .leafSettingsSize()
+            }
+            .sheet(isPresented: $searching) {
+                QuickSearch()
+                    .presentationDragIndicator(.visible)
+                    .leafAppearance(model.appearance)
+            }
             .sheet(isPresented: $importing, onDismiss: openImport) {
                 TableImportSheet { importedID = $0 }
             }
@@ -108,7 +96,6 @@ struct NotebookView: View {
                 if !index.tags.contains(tag) { tag = "" }
                 if !NotebookIndex.contains(path, notes: model.notes, notebooks: model.notebooks) { path = [] }
             }
-            .task(id: request) { await lookup(request) }
             .refreshable { await model.refresh() }
         }
         .tint(Color.pine)
@@ -172,7 +159,6 @@ struct NotebookView: View {
                     Button {
                         path = []
                         filter = choice
-                        if filter == .sealed { text = "" }
                         tag = ""
                     } label: { Label(choice.rawValue, systemImage: choice.symbol) }
                 }
@@ -213,12 +199,12 @@ struct NotebookView: View {
     @ViewBuilder
     private func listing(_ index: NotebookIndex) -> some View {
         let root = path.isEmpty && filter == .recent && tag.isEmpty
-        let tables = root ? TableData.noteTables(model.tables, matching: search.text).map(TableNote.init) : []
-        let showLocked = root && search.text.isEmpty && !model.lockedRows.isEmpty
+        let tables = root ? TableData.noteTables(model.tables, matching: "").map(TableNote.init) : []
+        let showLocked = root && !model.lockedRows.isEmpty
         let count = index.notes.count + tables.count
         if count > 0 || showLocked {
             Section {
-                if filter == .recent && search.text.isEmpty && tag.isEmpty {
+                if filter == .recent && tag.isEmpty {
                     let active = model.currentNoteID
                     let rows = NotebookTree(index.notes).rows(currentID: active, expansion: expansion)
                     ForEach(rows) { row in
@@ -228,21 +214,21 @@ struct NotebookView: View {
                         .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
                     }
                 } else {
-                    // A search or filter must reveal matches even if ancestors are collapsed.
+                    // Favorites and tags must reveal matches even if ancestors are collapsed.
                     ForEach(index.notes) { note in LibraryNoteRow(note: note) }
                 }
                 ForEach(tables) { table in TableNoteRow(note: table) }
                 if showLocked { LockedTableRows() }
             } header: {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(search.text.isEmpty ? scope.rawValue : "搜索结果")
+                    Text(scope.rawValue)
                     Text("\(count)").monospacedDigit()
                 }
                 .font(.subheadline).textCase(nil).accessibilityElement(children: .combine)
             }
             .listRowBackground(Color.surface)
         } else if index.folders.isEmpty || !tag.isEmpty {
-            let filtered = !search.text.isEmpty || !tag.isEmpty
+            let filtered = !tag.isEmpty
             ContentUnavailableView {
                 Label(filtered ? "未找到笔记" : scope.emptyTitle,
                       systemImage: filtered ? "magnifyingglass" : scope.symbol)
@@ -256,7 +242,6 @@ struct NotebookView: View {
                 if filtered {
                     Button("清除筛选") {
                         tag = ""
-                        text = ""
                     }.leafGlassAction()
                 } else if scope == .recent || scope == .tree {
                     Button("新建笔记", systemImage: "square.and.pencil", action: compose)
@@ -302,28 +287,11 @@ struct NotebookView: View {
         model.openNote(note)
     }
 
-    @MainActor private func lookup(_ snapshot: NotebookSearch) async {
-        matchingRevisions = [:]
-        completed = nil
-        failure = nil
-        guard !snapshot.text.isEmpty, !snapshot.sealed else { return }
-        do {
-            try await Task.sleep(for: .milliseconds(200))
-            guard let response = try await model.call(["op": "search", "query": snapshot.text]) as? [Object] else {
-                throw HostError("无法读取搜索结果，请重试。")
-            }
-            guard !Task.isCancelled, snapshot == search, model.unlocked, !model.locking else { return }
-            // Keep only the revision references. A refresh can revoke access to a matched note.
-            var revisions: [String: String] = [:]
-            for result in response where !result.flag("locked") && !result.flag("deleted") {
-                revisions[result.string("id")] = result.string("rev")
-            }
-            matchingRevisions = revisions
-            completed = snapshot
-        } catch {
-            guard !Task.isCancelled, snapshot == search, model.unlocked, !model.locking else { return }
-            failure = error.localizedDescription
-            completed = snapshot
-        }
+}
+
+private extension View {
+    @ViewBuilder func leafSettingsSize() -> some View {
+        if #available(iOS 18, *) { presentationSizing(.form) }
+        else { self }
     }
 }

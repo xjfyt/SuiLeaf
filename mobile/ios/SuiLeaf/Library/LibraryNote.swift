@@ -119,6 +119,7 @@ struct LibraryNoteRow: View {
             .padding(.vertical, 6).contentShape(Rectangle())
         }
         .buttonStyle(LeafPressStyle(row: true)).privacySensitive()
+        .contextMenu { DocumentActions(note: note) }
     }
 }
 
@@ -191,6 +192,13 @@ struct NotebookTreeRow: View {
         .buttonStyle(LeafPressStyle())
         .padding(.leading, indent)
         .background(Color.pine.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 14))
+        .contextMenu {
+            DocumentActions(note: note, chooseIcon: chooseIcon)
+            if row.hasChildren && !note.object.flag("conflict") {
+                Button(row.expanded ? "收起子文档" : "展开子文档",
+                       systemImage: row.expanded ? "chevron.up" : "chevron.down", action: toggle)
+            }
+        }
         .privacySensitive()
     }
 
@@ -216,5 +224,49 @@ struct NotebookTreeRow: View {
         .foregroundStyle(Color.pine)
         .frame(minWidth: 22)
         .accessibilityHidden(true)
+    }
+}
+
+/// Resolve the exact visible revision again when the user commits a long-press action.
+struct DocumentActions: View {
+    @EnvironmentObject private var model: SuiModel
+    let note: LibraryNote
+    var chooseIcon: (() -> Void)?
+
+    var body: some View {
+        if !note.locked && !note.object.flag("conflict") && !note.object.flag("deleted") {
+            Button("打开笔记", systemImage: "doc.text") {
+                if let latest = resolve() { model.openNote(latest.object) }
+            }
+            Button("新建子文档", systemImage: "doc.badge.plus") {
+                if let latest = resolve() { model.createChild(of: latest.object) }
+            }
+            if let chooseIcon {
+                Button("更换图标", systemImage: "face.smiling") {
+                    if resolve() != nil { chooseIcon() }
+                }
+            }
+            Button("复制笔记引用", systemImage: "link") {
+                guard let latest = resolve() else { return }
+                let reference = "[[\(latest.id)|\(IncomingAsset.label(latest.title))]]"
+                UIPasteboard.general.setItems([["public.utf8-plain-text":reference]],
+                                               options: [.localOnly:true, .expirationDate:Date().addingTimeInterval(300)])
+            }
+        }
+    }
+
+    private func resolve() -> LibraryNote? {
+        guard model.unlocked, !model.locking, !model.sealedFailure, !model.switching else { return nil }
+        return note.current(in: model.notes)
+    }
+}
+
+extension LibraryNote {
+    func current(in notes: [Object]) -> LibraryNote? {
+        guard !id.isEmpty, !object.string("rev").isEmpty, !locked, !object.flag("conflict"),
+              !object.flag("deleted"), let latest = notes.first(where: { $0.string("id") == id }),
+              latest.string("kind") == "note", latest.string("rev") == object.string("rev"),
+              !latest.flag("locked"), !latest.flag("conflict"), !latest.flag("deleted") else { return nil }
+        return LibraryNote(latest)
     }
 }

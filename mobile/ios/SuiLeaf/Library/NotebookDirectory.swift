@@ -12,6 +12,7 @@ struct NotebookDirectory: View {
     @State private var saving = false
     @State private var failure: String?
     @State private var notice: String?
+    @State private var iconTarget: NotebookIconTarget?
     @FocusState private var focused: Bool
 
     private var canEdit: Bool {
@@ -64,8 +65,14 @@ struct NotebookDirectory: View {
         }
         .listRowBackground(Color.surface)
         .disabled(!canEdit || saving)
+        .sheet(item: $iconTarget) { target in
+            NoteIconPicker(current: target.folder.identity?.icon ?? "", title: "笔记本图标") { icon in
+                changeIcon(icon, target: target)
+            }.leafAppearance(model.appearance)
+        }
         .onChange(of: path) { _, _ in
             reset()
+            iconTarget = nil
             expanded = false
             notice = nil
         }
@@ -81,7 +88,24 @@ struct NotebookDirectory: View {
             guard let identity = folder.identity, current(folder, at: target) else { return }
             begin(identity)
         }
+        let pick = {
+            guard current(folder, at: target) else { return }
+            iconTarget = NotebookIconTarget(path: target, folder: folder, epoch: model.sessionEpoch,
+                                            vaultID: model.status.string("vaultId"))
+        }
         return HStack(spacing: 4) {
+            Button(action: pick) {
+                Group {
+                    if let icon = folder.identity?.icon { Text(verbatim: icon) }
+                    else { Image(systemName: folder.isNotebook ? "book.closed" : "folder") }
+                }
+                .foregroundStyle(Color.pine)
+                .frame(width: 40, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(LeafPressStyle())
+            .accessibilityLabel("设置\(folder.name)的图标")
+            .disabled(!folder.allowsIcon)
+            .accessibilityHidden(!folder.allowsIcon)
             Button {
                 // 同路径的多条笔记本记录仍可浏览，写操作要求目标唯一。
                 guard canEdit, !editing, !saving, path + [folder.name] == target,
@@ -90,9 +114,6 @@ struct NotebookDirectory: View {
                 path = target
             } label: {
                 HStack(spacing: 10) {
-                    Image(systemName: folder.isNotebook ? "book.closed" : "folder")
-                        .foregroundStyle(Color.pine).frame(width: 26)
-                        .accessibilityLabel(folder.isNotebook ? "笔记本" : "文件夹")
                     Text(verbatim: folder.name).foregroundStyle(Color.ink).lineLimit(2)
                     Spacer(minLength: 0)
                     Text("\(folder.count)").font(.subheadline.monospacedDigit())
@@ -110,6 +131,9 @@ struct NotebookDirectory: View {
             .contextMenu {
                 Button("新建笔记", systemImage: "square.and.pencil", action: compose)
                     .disabled(folder.isNotebook && folder.identity == nil)
+                if folder.allowsIcon {
+                    Button("更换图标", systemImage: "face.smiling", action: pick)
+                }
                 if folder.identity != nil {
                     Button("重命名笔记本", systemImage: "pencil", action: rename)
                 }
@@ -129,6 +153,38 @@ struct NotebookDirectory: View {
         }
         .privacySensitive()
         .disabled(editing)
+    }
+
+    private func changeIcon(_ icon: String, target: NotebookIconTarget) {
+        guard (target.folder.identity?.icon ?? "") != icon, target.epoch == model.sessionEpoch,
+              target.vaultID == model.status.string("vaultId"),
+              current(target.folder, at: target.path) else { return }
+        saving = true
+        notice = nil
+        Task { @MainActor in
+            defer { saving = false }
+            guard canEdit, target.epoch == model.sessionEpoch,
+                  target.vaultID == model.status.string("vaultId"),
+                  path == Array(target.path.dropLast()) else { return }
+            do {
+                let request = try target.request(icon, notes: model.notes, notebooks: model.notebooks)
+                let saved = try await model.object(request)
+                guard canEdit, target.epoch == model.sessionEpoch else { return }
+                await model.refresh()
+                guard canEdit, target.epoch == model.sessionEpoch else { return }
+                guard let identity = NotebookIdentity(saved), identity.path == target.path,
+                      (identity.icon ?? "") == icon,
+                      model.notebooks.contains(where: { NotebookIdentity($0) == identity }) else {
+                    notice = "目录有变化，请下拉刷新后查看图标。"
+                    return
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard canEdit, target.epoch == model.sessionEpoch else { return }
+                notice = error.localizedDescription
+            }
+        }
     }
 
     // 长按菜单显示期间，同步可能已替换同名笔记本或撤销读取权限。

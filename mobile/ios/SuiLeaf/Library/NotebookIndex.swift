@@ -26,11 +26,13 @@ struct NotebookIdentity: Equatable {
     let id: String
     let revision: String
     let path: [String]
+    let icon: String?
 
     init?(_ item: Object) {
         id = item.string("id")
         revision = item.string("rev")
         path = NotebookIndex.notebookPath(item)
+        icon = LibraryNote(item).icon
         guard !id.isEmpty, !revision.isEmpty, !path.isEmpty else { return nil }
     }
 }
@@ -40,7 +42,33 @@ struct NotebookFolder: Identifiable {
     let count: Int
     let isNotebook: Bool
     let identity: NotebookIdentity?
+    let allowsIcon: Bool
     var id: String { name }
+}
+
+/// The picker can outlive the notebook row. Resolve the same head again on selection.
+struct NotebookIconTarget: Identifiable {
+    let id = UUID()
+    let path: [String]
+    let folder: NotebookFolder
+    let epoch: Int
+    let vaultID: String
+
+    func request(_ icon: String, notes: [Object], notebooks: [Object]) throws -> Object {
+        let matches = notebooks.filter { NotebookIndex.notebookPath($0) == path }
+        guard folder.allowsIcon, !vaultID.isEmpty, path.last == folder.name,
+              NotebookIndex.contains(path, notes: notes, notebooks: notebooks),
+              folder.isNotebook
+                ? folder.identity != nil && matches.count == 1
+                    && matches.first.flatMap(NotebookIdentity.init) == folder.identity
+                : matches.isEmpty && !icon.isEmpty
+        else { throw HostError("笔记本有变化，请刷新后重试。") }
+        var result: Object = ["op":"setNotebookIcon", "path":path.joined(separator: "/"),
+                              "vaultId":vaultID, "rev":NSNull(), "icon":NSNull()]
+        if let source = folder.identity { result["rev"] = source.revision }
+        if !icon.isEmpty { result["icon"] = icon }
+        return result
+    }
 }
 
 /// A logical notebook path never becomes a file URL. Match whole components so
@@ -112,6 +140,7 @@ struct NotebookIndex {
          matches: [String: String]? = nil, notebooks: [Object] = []) {
         var counts: [String: Int] = [:]
         var explicit = Set<String>()
+        var physical = Set<String>()
         var identities: [String: NotebookIdentity] = [:]
         var visible: [LibraryNote] = []
         var allTags = Set<String>()
@@ -122,6 +151,7 @@ struct NotebookIndex {
                 let parts = Self.notebookPath(item)
                 guard parts.starts(with: path), parts.count > path.count else { continue }
                 let name = parts[path.count]
+                physical.insert(name)
                 counts[name] = 0
                 if parts.count == path.count + 1 {
                     // Duplicate heads cannot be selected for an unambiguous rename.
@@ -147,6 +177,7 @@ struct NotebookIndex {
                 let parts = Self.components(note, hasChildren: parents.contains(note.id))
                 guard parts.starts(with: path) else { continue }
                 if browsing && parts.count > path.count {
+                    if !note.path.isEmpty { physical.insert(parts[path.count]) }
                     counts[parts[path.count], default: 0] += 1
                     // Root doubles as the chronological list across all notebooks.
                     if scope == .tree { continue }
@@ -156,7 +187,8 @@ struct NotebookIndex {
         }
         folders = counts.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             .map { NotebookFolder(name: $0, count: counts[$0, default: 0], isNotebook: explicit.contains($0),
-                                   identity: identities[$0]) }
+                                   identity: identities[$0],
+                                   allowsIcon: explicit.contains($0) ? identities[$0] != nil : physical.contains($0)) }
         notes = visible
         tags = allTags.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
     }

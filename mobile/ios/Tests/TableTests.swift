@@ -95,9 +95,9 @@ final class TableTests: XCTestCase {
         func matches(_ query: String) -> [String] {
             TableData.noteTables(tables, matching: query).map { $0.string("id") }
         }
-        XCTAssertEqual(matches(" \n"), ["ledger", "books"])
-        XCTAssertEqual(matches("账本"), ["ledger"])
-        XCTAssertEqual(matches("流水"), ["ledger"])
+        XCTAssertEqual(matches(" \n"), ["books"])
+        XCTAssertEqual(matches("账本"), [])
+        XCTAssertEqual(matches("流水"), [])
         XCTAssertEqual(matches("阅读"), ["books"])
         XCTAssertEqual(matches(" read "), ["books"])
         XCTAssertTrue(matches("不存在").isEmpty)

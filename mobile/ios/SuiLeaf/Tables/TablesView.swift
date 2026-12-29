@@ -9,7 +9,7 @@ struct TableNoteRow: View {
             TableDetailView(tableID: note.id)
         } label: {
             HStack(spacing: 12) {
-                Image(systemName: note.id == "ledger" ? "book.closed" : "tablecells")
+                Image(systemName: "tablecells")
                     .font(.body.weight(.medium))
                     .foregroundStyle(Color.pine).frame(width: 34, height: 34)
                     .background(Color.pine.opacity(0.09), in: RoundedRectangle(cornerRadius: 11))
