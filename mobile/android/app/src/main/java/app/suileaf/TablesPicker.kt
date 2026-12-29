@@ -46,10 +46,7 @@ internal fun MainActivity.deliverTable(record: JSONObject, deliver: (String) -> 
     }
 }
 
-internal fun MainActivity.pickTableForInsertion(insert: (String) -> Unit) =
-    pickTable("插入表格", true, insert)
-
-internal fun MainActivity.pickTable(title: String, allowCreate: Boolean, select: (String) -> Unit) {
+internal fun MainActivity.pickTable(title: String, select: (String) -> Unit) {
     val active = activeCheck()
     request(json("op" to "tables")) { response ->
         val options = response.availableTables()
@@ -62,9 +59,6 @@ internal fun MainActivity.pickTable(title: String, allowCreate: Boolean, select:
         if (options.isEmpty()) builder.setMessage("暂无可用表格。")
         else builder.setItems(labels.toTypedArray()) { _, index ->
             if (active()) deliverTable(options[index], select)
-        }
-        if (allowCreate) builder.setNeutralButton("新建表格") { _, _ ->
-            if (active()) newTable(select)
         }
         showDialog(builder)
     }

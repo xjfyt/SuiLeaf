@@ -15,7 +15,7 @@ internal enum class EditorFormat(
     TASK("待办", "- [ ] ", sample = "事项", block = true),
     LIST("列表", "- ", sample = "内容", block = true),
     QUOTE("引用", "> ", sample = "引用", block = true),
-    TABLE("Markdown 表格", "| 项目 | ", " |\n| --- | --- |\n|  |  |\n", "内容", true),
+    TABLE("表格…", "| 项目 | ", " |\n| --- | --- |\n|  |  |\n", "内容", true),
     LINK("链接", "[", "](https://)", "名称"),
     CODE("代码", "`", "`", "code"),
     CODE_BLOCK("代码块", "```\n", "\n```", "code", true),

@@ -18,9 +18,6 @@ private val heading = Regex("""^ {0,3}(#{1,6})(?:[ \t]+|$)(.*)$""")
 private val item = Regex("""^(\s*)([-+*]|\d{1,9}[.)])\s+(?:\[([ xX])\]\s+)?(.*)$""")
 private val fence = Regex("""^ {0,3}(`{3,}|~{3,}).*$""")
 private val divider = Regex("""^ {0,3}(?:-{3,}|\*{3,}|_{3,})\s*$""")
-private val separator = Regex(""":?-{3,}:?""")
-private val cellBreak = Regex("""(?<!\\)\|""")
-
 // Bounds on link labels and destinations keep malformed input cheap to display.
 private val token = Regex(
     """\\[\\`*_~\[\]()|#>!]|""" +
@@ -57,7 +54,7 @@ private fun SpannableStringBuilder.inlineText(line: String) {
                     target.startsWith("block:") -> "引用段落"
                     else -> target
                 }
-                styled(ForegroundColorSpan(Pine), BackgroundColorSpan(Mist)) { append(" $label ") }
+                styled(PreviewReference(target), BackgroundColorSpan(Mist)) { append(" $label ") }
             }
             part.startsWith('[') || part.startsWith('!') -> {
                 val label = part.substringAfter('[').substringBefore(']')
@@ -81,12 +78,6 @@ private fun SpannableStringBuilder.inlineText(line: String) {
     append(line, last, line.length)
 }
 
-private fun tableCells(line: String): List<String> {
-    val bare = line.trim().removePrefix("|")
-    val body = if (bare.endsWith("\\|")) bare else bare.removeSuffix("|")
-    return cellBreak.split(body).map { it.trim().replace("\\|", "|") }
-}
-
 // Android uses a fallback font for Han text even in monospace. Reserve two Latin cells for it.
 private fun String.cellWidth(): Int {
     var width = 0
@@ -105,27 +96,21 @@ private fun String.cellWidth(): Int {
 }
 
 private fun SpannableStringBuilder.table(lines: List<String>, first: Int): Int {
-    if ('|' !in lines[first] || first + 1 >= lines.size || '|' !in lines[first + 1]) return first
-    val delimiters = tableCells(lines[first + 1])
-    if (delimiters.size > 64 || delimiters.any { !separator.matches(it) }) return first
-    val header = tableCells(lines[first])
-    if (header.size != delimiters.size) return first
-    val rows = mutableListOf(header)
-    var next = first + 2
-    while (next < lines.size && '|' in lines[next]) {
-        val row = tableCells(lines[next])
-        if (row.size > header.size) break
-        rows.add(row)
-        next++
+    val grid = MarkdownGrid.read(lines, first) ?: return first
+    val delimiters = grid.rules
+    val rows = grid.rows.map { row -> row.map { it.replace("\\|", "|") } }
+    val next = first + rows.size + 1
+    val widths = grid.widths ?: delimiters.indices.map { col ->
+        rows.maxOf { it.getOrNull(col)?.cellWidth() ?: 0 }.coerceAtMost(20)
     }
-    val widths = header.indices.map { col -> rows.maxOf { it.getOrNull(col)?.cellWidth() ?: 0 }.coerceAtMost(20) }
     styled(TypefaceSpan("monospace"), RelativeSizeSpan(0.91f)) {
         rows.forEachIndexed { index, cells ->
             if (index > 0) append('\n')
             val start = length
             cells.forEachIndexed { col, cell ->
                 if (col > 0) append(" │ ")
-                val gap = (widths[col] - cell.cellWidth()).coerceAtLeast(0)
+                // A very wide imported table with empty cells must not allocate megabytes of padding.
+                val gap = if (length > 360_000) 0 else (widths[col] - cell.cellWidth()).coerceAtLeast(0)
                 val left = when {
                     !delimiters[col].endsWith(':') -> 0
                     delimiters[col].startsWith(':') -> gap / 2
@@ -145,7 +130,7 @@ private fun SpannableStringBuilder.table(lines: List<String>, first: Int): Int {
     return next
 }
 
-/** Local, non-interactive preview. No HTML, Intent, image loaders, or clickable URL spans. */
+/** Only local wiki links can be activated. No HTML, Intent, image loaders, or clickable URL spans. */
 internal fun markdownPreview(markdown: String, density: Float): CharSequence {
     val lines = markdown.lines()
     val output = SpannableStringBuilder()

@@ -17,7 +17,7 @@ internal fun MainActivity.renderTables(tableId: String = LEDGER) {
     val root = column()
     val body = column(18)
     val title = button("正在打开…") {
-        pickTable("切换表格", false) { goTables(it) }
+        pickTable("切换表格") { goTables(it) }
     }.apply {
         textSize = 17f
         isAccessibilityHeading = true
