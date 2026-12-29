@@ -7,11 +7,11 @@ mod cloud;
 #[cfg(test)]
 mod layout_tests;
 mod migration;
+mod modal;
 mod privacy;
 mod recovery;
 
 use crate::ui::*;
-use crate::{navigation, theme};
 use appearance::Appearance;
 use archive::Archive;
 use cloud::Cloud;
@@ -94,56 +94,26 @@ fn badge(ui: &mut Ui<'_, '_>, r: Rect, icon: &str, color: Color) {
     ui.icon(r.inset(r.w * 0.22, r.h * 0.22), icon, color);
 }
 
-/// 复用笔记树的窗口材质和边距，左上角为系统窗口按钮留出空间。
-fn sidebar(ui: &mut Ui<'_, '_>, r: Rect, current: Tab) {
-    navigation::backdrop(ui, r);
-    let section = if current.bootstrap() {
-        "恢复笔记库"
-    } else {
-        "设置"
-    };
-    ui.bold(
-        Rect::new(r.x + 21., r.y + 48., r.w - 36., 34.),
-        section,
-        19.,
-        theme::ink(),
-    );
-    let list = current.tabs();
-    let step = ((r.h - 110.) / list.len() as f32).clamp(32., 41.);
-    let row = |i: usize| Rect::new(r.x + 9., r.y + 94. + step * i as f32, r.w - 18., step - 4.);
-    let selected = ui.surface.glide(0, row(current.index()));
-    ui.glass_selection(selected, theme::accent());
-    for (i, &(tab, id, label)) in list.iter().enumerate() {
-        let cell = row(i);
-        let selected = tab == current;
-        if selected {
-            ui.hit(cell, id);
-        } else {
-            ui.pill(cell, id, "", false);
-        }
-        let icon = Rect::new(cell.x + 12., cell.y + (cell.h - 19.) / 2., 19., 19.);
-        let color = if selected || ui.hover(cell) {
-            theme::accent()
-        } else {
-            theme::ink()
-        };
-        ui.icon(icon, tab.icon(), color);
-        let text = Rect::new(cell.x + 41., cell.y, cell.w - 46., cell.h);
-        if selected {
-            ui.bold(text, label, 14., color);
-        } else {
-            ui.label(text, label, 14., color);
-        }
-    }
+/// 页面切换时保持相同外框。窄窗口先收紧外边距，再为凭据表单让出空间。
+pub(crate) fn modal_rect(area: Rect) -> Rect {
+    let width = (area.w * 0.84)
+        .clamp(812., 920.)
+        .min((area.w - 20.).max(1.));
+    let height = (area.h - 24.).clamp(1., 620.);
+    Rect::new(
+        area.x + ((area.w - width) / 2.).floor(),
+        area.y + ((area.h - height) / 2.).floor(),
+        width.floor(),
+        height.floor(),
+    )
 }
 
 fn back(ctx: &mut Ctx, bootstrap: bool) {
-    let route = if bootstrap {
+    ctx.go(if bootstrap {
         Route::Lock
     } else {
-        ctx.return_note.clone().map_or(Route::Today, Route::Note)
-    };
-    ctx.go(route);
+        Route::Dismiss
+    });
 }
 
 #[derive(Default)]
@@ -231,6 +201,11 @@ impl Panel for Settings {
             return Ok(());
         }
         if let Input::Action(id) = &input {
+            if id == "prefs.surface" {
+                self.blur();
+                ctx.focus("");
+                return Ok(());
+            }
             if self.privacy.receiving() && id.starts_with("prefs.") {
                 self.privacy.blur();
                 bail!("请先离线保存恢复码，再确认已妥善保存");
@@ -284,58 +259,15 @@ impl Panel for Settings {
     }
 
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
-        let bootstrap = self.tab.bootstrap();
-        let mut rail = navigation::sidebar_rect(area);
-        // 极窄的离屏窗口仍为两列凭据表单保留至少 588 点。
-        rail.w = rail.w.min((area.right() - rail.x - 612.).max(146.));
-        sidebar(ui, rail, self.tab);
-        let available = area.right() - rail.right();
-        let padding = ((available - 588.) / 2.).clamp(12., 40.);
-        let width = (available - 2. * padding).clamp(1., if bootstrap { 720. } else { 888. });
-        let left = rail.right() + (available - width) / 2.;
-        let title = self.tab.tabs()[self.tab.index()].2;
-        ui.bold(
-            Rect::new(left + 2., area.y + 20., width - 214., 36.),
-            title,
-            23.,
-            theme::ink(),
-        );
-        let right = Rect::new(left + width - 112., area.y + 20., 112., 36.);
-        if bootstrap {
-            ui.button(right, "prefs.back", "返回欢迎页");
-        } else {
-            let lock = Rect::new(right.x - 96., right.y, 84., right.h);
-            ui.glass(lock, lock.h / 2.);
-            ui.pill(lock, "prefs.lock", "", false);
-            let ink = if ui.hover(lock) {
-                theme::accent()
-            } else {
-                theme::ink()
-            };
-            let (icon, caption) = if ui.ctx.status["autoOpen"] == true {
-                ("eye-off", "遮挡")
-            } else {
-                ("lock", "锁定")
-            };
-            ui.icon(Rect::new(lock.x + 15., lock.y + 9., 18., 18.), icon, ink);
-            ui.label(
-                Rect::new(lock.x + 39., lock.y, 36., lock.h),
-                caption,
-                14.,
-                ink,
-            );
-            ui.button(right, "prefs.close", "返回笔记");
-        }
-        self.active().draw(
-            ui,
-            Rect::new(left, area.y + 76., width, (area.h - 106.).max(0.)),
-        );
+        let body = modal::draw(ui, area, self.tab);
+        self.active().draw(ui, body);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme;
 
     fn compact_controls(
         settings: &mut Settings,
@@ -372,8 +304,16 @@ mod tests {
                 .hits
                 .rect_of(&id)
                 .with_context(|| format!("缺少控件 {id}"))?;
-            assert!(r.x >= 0. && r.y >= 8. && r.right() <= 767. && r.bottom() <= 616.);
-            assert!(r.h >= 28. && r.w >= 54.);
+            assert!(
+                r.x >= 0. && r.y >= 8. && r.right() <= 767. && r.bottom() <= 616.,
+                "{id} {r:?}"
+            );
+            let minimum = if matches!(id.as_str(), "prefs.close" | "prefs.back") {
+                32.
+            } else {
+                54.
+            };
+            assert!(r.h >= 28. && r.w >= minimum, "{id} {r:?}");
             assert_eq!(surface.hits.at(r.x + r.w / 2., r.y + r.h / 2.), Some(&id));
         }
         Ok(())
@@ -405,7 +345,7 @@ mod tests {
         settings.event(&mut ctx, Input::Action("prefs.lock".into()))?;
         assert_eq!(ctx.next.take(), Some(Route::Lock));
         settings.event(&mut ctx, Input::Action("prefs.close".into()))?;
-        assert_eq!(ctx.next.take(), Some(Route::Today));
+        assert_eq!(ctx.next.take(), Some(Route::Dismiss));
         settings.event(&mut ctx, Input::Action("prefs.cloud".into()))?;
         compact_controls(
             &mut settings,
@@ -464,7 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn menu_keys_leave_field_contents_alone_and_return_to_the_open_note() -> Result<()> {
+    fn menu_keys_preserve_field_contents_and_dismiss_without_reloading_the_note() -> Result<()> {
         let root = tempfile::tempdir()?;
         let mut ctx = Ctx::new(root.path().join("synthetic"))?;
         ctx.return_note = Some("source".into());
@@ -487,9 +427,9 @@ mod tests {
         settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
         assert!(settings.tab == Tab::Privacy && ctx.field("s3.secret").is_empty());
         settings.event(&mut ctx, key(NamedKey::Escape))?;
-        assert_eq!(ctx.next.take(), Some(Route::Note("source".into())));
+        assert_eq!(ctx.next.take(), Some(Route::Dismiss));
         settings.event(&mut ctx, Input::Action("prefs.close".into()))?;
-        assert_eq!(ctx.next.take(), Some(Route::Note("source".into())));
+        assert_eq!(ctx.next.take(), Some(Route::Dismiss));
         Ok(())
     }
 

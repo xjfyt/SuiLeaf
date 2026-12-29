@@ -135,6 +135,7 @@ impl Item {
     fn kind_label(&self) -> &'static str {
         match self.kind.as_str() {
             "note" => "笔记",
+            "notebook" => "笔记本",
             "table" => "数据表",
             "row" => "表格记录",
             "asset" => "附件",
@@ -225,6 +226,7 @@ impl Version {
             // 通过单一映射保留常用字段顺序，再逐项展示自定义列。
             const LABELS: &[(&str, &str)] = &[
                 ("title", "标题"),
+                ("icon", "图标"),
                 ("date", "日期"),
                 ("path", "目录"),
                 ("name", "文件名"),

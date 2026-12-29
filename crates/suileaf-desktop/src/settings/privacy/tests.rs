@@ -149,6 +149,10 @@ fn initial_recovery_code_is_kept_out_of_status_and_protected_until_acknowledgmen
     settings.blur();
     assert!(!settings.privacy.visible());
     settings.event(&mut ctx, action("privacy.reveal"))?;
+    settings.event(&mut ctx, action("prefs.surface"))?;
+    assert!(settings.privacy.receiving() && !settings.privacy.visible());
+    assert!(ctx.next.is_none());
+    settings.event(&mut ctx, action("privacy.reveal"))?;
     settings.privacy.reveal_until = Some(Instant::now());
     settings.event(&mut ctx, Input::Tick)?;
     assert!(!settings.privacy.visible());
