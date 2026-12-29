@@ -3,7 +3,6 @@
 use super::*;
 use crate::library::fit;
 use crate::theme;
-use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) const STEP: f32 = 34.;
 const BUTTON: f32 = 26.;
@@ -14,19 +13,16 @@ impl SidebarTree {
         self.area = r;
         self.capacity = (r.h / STEP).floor() as usize;
         self.drawn = false;
-        if self.capacity == 0 || r.w < 110. {
+        if self.capacity == 0 || r.w < 150. {
             return;
         }
-        self.drawn = true;
-
-        let changed = self.route.as_ref() != Some(route);
-        if changed {
-            self.route = Some(route.clone());
-        }
         let open_note_id = ui.ctx.open_note_id.as_deref();
+        let changed = self.follow(route, open_note_id);
+        self.drawn = true;
         let current = |row: &Row| match (&row.kind, route) {
             (Kind::Table, Route::Table(id)) => &row.id == id,
             (Kind::Note, Route::Table(_)) => false,
+            (Kind::Note, _) if row.key == DRAFT => true,
             (Kind::Note, _) => {
                 if let Some(id) = open_note_id {
                     row.id == id
@@ -39,11 +35,9 @@ impl SidebarTree {
         let len = self.rows.len();
         let mut start = self.offset.min(len.saturating_sub(self.capacity));
         let mut target = self.edit.as_ref().map(|edit| edit.at);
-        if target.is_none()
-            && changed
-            && !self.rows[start..].iter().take(self.capacity).any(current)
-        {
-            target = self.rows.iter().position(current);
+        if target.is_none() && changed {
+            // 同一个标识可能也在收藏和最近出现，优先定位完整文档树中的条目。
+            target = self.rows.iter().rposition(current);
         }
         if let Some(index) = target.filter(|&i| i < len) {
             start = reveal(start, self.capacity, index);
@@ -51,30 +45,26 @@ impl SidebarTree {
         self.offset = start;
         let visible = &self.rows[start..(start + self.capacity).min(len)];
         // 同一笔记可能同时在最近、收藏和笔记本中出现，只标出一个可见实例。
-        let active = visible.iter().position(current);
-        let row_at = |line: usize| {
-            Rect::new(
-                r.x + 9.,
-                r.y + line as f32 * STEP + 1.,
-                r.w - 18.,
-                STEP - 2.,
-            )
-        };
+        let active = visible.iter().rposition(current);
         if let Some(line) = active
             && self
                 .edit
                 .as_ref()
                 .is_none_or(|edit| edit.at != start + line)
         {
-            selection(ui, r, row_at(line), changed);
+            selection(ui, r, row_at(r, line), changed);
         } else {
             ui.surface.selection = None;
         }
         for (line, row) in visible.iter().enumerate() {
             let index = start + line;
-            let hit = row_at(line);
+            let hit = row_at(r, line);
             if let Some(edit) = self.edit.as_ref().filter(|edit| edit.at == index) {
                 inline(ui, hit, edit.create);
+                continue;
+            }
+            if row.key == DRAFT {
+                draft(ui, hit, row);
                 continue;
             }
             if row.kind != Kind::Header || row.count > 0 {
@@ -97,6 +87,46 @@ impl SidebarTree {
             ui.fill(thumb, theme::muted().alpha(0.36), 1.25);
         }
     }
+
+    pub(super) fn icon_anchor(&self, at: usize) -> Option<Rect> {
+        let line = at.checked_sub(self.offset)?;
+        if line >= self.capacity || !self.drawn {
+            return None;
+        }
+        Some(icon_rect(row_at(self.area, line), self.rows.get(at)?.depth))
+    }
+}
+
+fn row_at(r: Rect, line: usize) -> Rect {
+    Rect::new(
+        r.x + 9.,
+        r.y + line as f32 * STEP + 1.,
+        r.w - 18.,
+        STEP - 2.,
+    )
+}
+
+fn icon_rect(r: Rect, depth: usize) -> Rect {
+    // 同一深度固定对齐。窄侧栏为标题和两个动作留出最小空间。
+    let indent = (12. * depth as f32).min((r.w - 132.).max(0.));
+    Rect::new(r.x + 20. + indent, r.y + 6., 20., 20.)
+}
+
+fn draft(ui: &mut Ui<'_, '_>, r: Rect, row: &Row) {
+    let glyph = icon_rect(r, row.depth);
+    ui.icon(glyph.inset(1., 1.), "notes", theme::accent());
+    let x = glyph.right() + 6.;
+    let text = Rect::new(x, r.y, r.right() - x - 8., r.h);
+    let title = ui.ctx.field("noteTitle").trim();
+    let title = if title.is_empty() { &row.label } else { title };
+    let title = title.chars().take(100).collect::<String>();
+    let label = fit(ui, &title, text.w - 2., 13.5);
+    ui.label(
+        text,
+        &label,
+        13.5,
+        theme::accent().readable(theme::tint(), 4.5),
+    );
 }
 
 fn reveal(start: usize, capacity: usize, index: usize) -> usize {
@@ -109,7 +139,22 @@ fn inline(ui: &mut Ui<'_, '_>, r: Rect, create: bool) {
     } else {
         "新名称"
     };
-    let field = Rect::new(r.x + 2., r.y + 1., r.w - 2. * BUTTON - 6., r.h - 2.);
+    let leading = if create && r.w >= 172. {
+        ui.icon(
+            Rect::new(r.x + 5., r.y + 7., 18., 18.),
+            "folder",
+            theme::accent(),
+        );
+        28.
+    } else {
+        2.
+    };
+    let field = Rect::new(
+        r.x + leading,
+        r.y + 1.,
+        r.w - leading - 2. * BUTTON - 4.,
+        r.h - 2.,
+    );
     ui.field(field, FIELD, hint, false);
     ui.icon_button(button(r, 1), "tree.accept", "check", "确认");
     ui.icon_button(button(r, 0), "tree.cancel", "x", "取消");
@@ -190,34 +235,55 @@ fn item(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, index: usize, active: bool, cur
         ui.fill(r, theme::ink().alpha(0.055 * level), r.h * 0.5);
     }
 
-    let folder = matches!(row.kind, Kind::Folder);
-    // 目录和同级文档的图标对齐，给目录展开箭头单独留出位置。
-    let indent = (10. * row.depth.min(4) as f32).min((r.w - 138.).max(0.));
-    let glyph_x = r.x + 10. + indent + if folder || row.depth > 0 { 11. } else { 0. };
-    if folder {
-        disclosure(
-            ui,
-            Rect::new(glyph_x - 16., r.y + 9., 14., 14.),
-            row.collapsed,
-        );
+    let folder = row.kind == Kind::Folder;
+    let note = row.kind == Kind::Note;
+    let glyph = icon_rect(r, row.depth);
+    if folder || (note && row.count > 0) {
+        let arrow = Rect::new(glyph.x - 19., r.y + 4., 17., 24.);
+        if note {
+            ui.hit(arrow, &format!("tree.fold:{index}"));
+            if ui.hover(arrow) {
+                ui.fill(arrow, theme::ink().alpha(0.065), 7.);
+                let tip = if row.collapsed {
+                    "展开子文档"
+                } else {
+                    "折叠子文档"
+                };
+                ui.surface.tooltip = Some((arrow, tip.into()));
+            }
+        }
+        disclosure(ui, arrow.inset(1.5, 5.), row.collapsed);
     }
-    let glyph = Rect::new(glyph_x, r.y + 7., 18., 18.);
+    if note && editable(row) {
+        let hit = glyph.inset(-2., -3.);
+        ui.hit(hit, &format!("tree.icon:{index}"));
+        if ui.hover(hit) {
+            ui.fill(hit, theme::ink().alpha(0.08), 7.);
+            ui.surface.tooltip = Some((hit, "更换图标".into()));
+        }
+    }
     icon(ui, glyph, row, active);
 
     let mut end = r.right() - 9.;
     if hover && !row.locked {
-        if folder {
+        let can_add = folder || (note && editable(row));
+        if can_add {
             let new = button(r, 0);
-            ui.icon_button(new, &format!("tree.new:{index}"), "plus", "在此新建笔记");
+            let tip = if folder {
+                "在此新建笔记"
+            } else {
+                "新建子文档"
+            };
+            ui.icon_button(new, &format!("tree.new:{index}"), "plus", tip);
             end = new.x - 2.;
         }
         if editable(row) && !current_table {
-            let rename = button(r, usize::from(folder));
+            let rename = button(r, usize::from(can_add));
             ui.icon_button(rename, &format!("tree.rename:{index}"), "write", "重命名");
             end = rename.x - 2.;
         }
     }
-    let x = glyph.right() + 7.;
+    let x = glyph.right() + 6.;
     let text = Rect::new(x, r.y, end - x, r.h);
     let label = fit(ui, &row.label, text.w - 2., 13.5);
     if active {
@@ -226,7 +292,7 @@ fn item(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, index: usize, active: bool, cur
     } else {
         ui.label(text, &label, 13.5, theme::ink());
     }
-    if !row.locked && label != row.label && ui.hover(Rect::new(r.x, r.y, end - r.x, r.h)) {
+    if !row.locked && label != row.label && ui.hover(text) {
         let full = fit(ui, &row.label, 360., 12.);
         ui.surface.tooltip = Some((text, full));
     }
@@ -248,8 +314,8 @@ fn icon(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, active: bool) {
         } else {
             "table"
         }
-    } else if let Some(glyph) = row.icon.trim().graphemes(true).next() {
-        ui.center(r, glyph, 14., color);
+    } else if !row.icon.trim().is_empty() {
+        crate::emoji::paint(ui, r, &row.icon);
         return;
     } else if row.favorite {
         ui.icon(r.inset(1., 1.), "star-fill", theme::gold());
@@ -257,12 +323,63 @@ fn icon(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, active: bool) {
     } else {
         "notes"
     };
-    ui.icon(r, name, color);
+    ui.icon(r.inset(1., 1.), name, color);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disclosure_icon_title_rename_and_child_have_separate_hit_targets() -> Result<()> {
+        let folder = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(folder.path().join("vault"))?;
+        let model = Model::build(
+            &json!([
+                {"id":"year", "rev":"r1", "title":"2026", "icon":"🌿"},
+                {"id":"month", "rev":"r2", "title":"12 月","parentId":"year"}
+            ]),
+            &json!([]),
+            &json!([]),
+        )?;
+        let mut tree = SidebarTree {
+            model,
+            ..SidebarTree::default()
+        };
+        tree.rebuild();
+        let area = Rect::new(8., 8., 206., 160.);
+        let row = row_at(area, 1);
+        let icon = icon_rect(row, 0);
+        let cy = row.y + row.h * 0.5;
+        let mut surface = Surface {
+            pointer: Some((row.x + 80., cy)),
+            ..Surface::default()
+        };
+        let mut renderer =
+            plinth_render::Renderer::offscreen(224., 182., 1., theme::panel(), None, None)
+                .map_err(|e| anyhow!(e))?;
+        assert!(renderer.draw(|f| {
+            let mut ui = Ui {
+                ctx: &mut ctx,
+                f,
+                surface: &mut surface,
+            };
+            tree.draw(&mut ui, area, &Route::Today);
+        }));
+        for (x, command) in [
+            (icon.x - 10., "tree.fold:1"),
+            (icon.x + 10., "tree.icon:1"),
+            (icon.right() + 14., "tree.open:1"),
+            (button(row, 1).x + 12., "tree.rename:1"),
+            (button(row, 0).x + 12., "tree.new:1"),
+        ] {
+            assert_eq!(surface.hits.at(x, cy).map(String::as_str), Some(command));
+        }
+        tree.action(&mut ctx, "tree.fold:1")?;
+        assert!(!tree.rows.iter().any(|r| r.id == "month"));
+        assert!(ctx.next.is_none());
+        Ok(())
+    }
 
     #[test]
     fn keep_visible_selection_and_reveal_offscreen_rows_by_minimum_distance() {

@@ -1,8 +1,8 @@
 //! 侧栏快照只保留导航和重命名所需的字段。笔记本路径是库内逻辑名称，不用于文件访问。
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, NaiveDate};
+use chrono::{DateTime, Datelike, NaiveDate};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,7 +32,8 @@ pub(super) struct Row {
 }
 
 impl Row {
-    fn new(kind: Kind, title: &str) -> Self {
+    /// 创建尚未关联记录的展示行，供目录与内联新建输入使用。
+    pub(super) fn new(kind: Kind, title: &str) -> Self {
         Self {
             kind,
             id: String::new(),
@@ -78,7 +79,8 @@ impl Row {
         let mut row = Self::new(kind, field(raw, "title"));
         row.id = id.to_owned();
         row.rev = field(raw, "rev").to_owned();
-        row.path = normalize(field(raw, "path"));
+        // 展示目录可规范化，父子判定和创建子文档须保留原始路径。
+        row.path = field(raw, "path").to_owned();
         row.favorite = raw["favorite"] == true;
         row.label = if kind == Kind::Table {
             match row.title.trim() {
@@ -126,6 +128,17 @@ fn note_label(raw: &Value) -> String {
     let date = field(raw, "date");
     if title.is_empty() || title == date {
         let heading = field(raw, "firstLine").trim();
+        // 归档到年、月后的日记保留日期，即使正文首行很长也先看得到是哪一天。
+        if !field(raw, "parentId").is_empty()
+            && field(raw, "path") == "日记"
+            && let Ok(day) = NaiveDate::parse_from_str(date, "%Y-%m-%d")
+        {
+            let label = format!("{}日", day.day());
+            if heading.is_empty() || heading == date || heading == label {
+                return label;
+            }
+            return format!("{label}  {}", line(heading, 72));
+        }
         if !heading.is_empty() {
             return line(heading, 72);
         }
@@ -162,6 +175,77 @@ fn records(input: &Value) -> Result<impl Iterator<Item = &Value>> {
     Ok(values
         .iter()
         .filter(|n| n["deleted"] != true && n["conflict"] != true))
+}
+
+struct Note<'a> {
+    row: Row,
+    parent: &'a str,
+    stamp: Option<i64>,
+}
+
+fn sorted_notes(input: &Value) -> Result<Vec<Note<'_>>> {
+    let mut entries = Vec::new();
+    for raw in records(input)? {
+        if raw["kind"].as_str().is_some_and(|k| k != "note") {
+            continue;
+        }
+        let row = Row::document(raw, Kind::Note)?;
+        let (stamp, parent) = if row.locked {
+            (None, "")
+        } else {
+            (updated(raw), field(raw, "parentId"))
+        };
+        entries.push(Note { row, parent, stamp });
+    }
+    entries.sort_unstable_by(|a, b| {
+        a.row
+            .locked
+            .cmp(&b.row.locked)
+            .then(b.stamp.cmp(&a.stamp))
+            .then(a.row.label.cmp(&b.row.label))
+            .then(a.row.id.cmp(&b.row.id))
+    });
+    Ok(entries)
+}
+
+/// 仅解析同一笔记本内可见的父项。临时缺少父文档时，子树保留在原笔记本顶层。
+fn note_parents(notes: &[Note<'_>]) -> Result<Vec<Option<usize>>> {
+    let mut ids = HashMap::with_capacity(notes.len());
+    for (i, note) in notes.iter().enumerate() {
+        ensure!(
+            ids.insert(note.row.id.as_str(), i).is_none(),
+            "侧栏收到重复文档，请刷新列表"
+        );
+    }
+    let mut parents: Vec<_> = notes
+        .iter()
+        .map(|note| {
+            ids.get(note.parent).copied().filter(|&i| {
+                let parent = &notes[i].row;
+                !parent.locked && parent.path == note.row.path
+            })
+        })
+        .collect();
+
+    // 同一次向上遍历再次经过的节点构成环。仅断开环上成员的入边，保留其余子树。
+    // 遇到先前已处理的分支立即停止，超深文档链也只需线性工作量。
+    let mut visited = vec![None; notes.len()];
+    for start in 0..notes.len() {
+        let mut cursor = Some(start);
+        while let Some(i) = cursor {
+            if let Some(mark) = visited[i] {
+                if mark == start {
+                    while let Some(j) = cursor {
+                        cursor = parents[j].take();
+                    }
+                }
+                break;
+            }
+            visited[i] = Some(start);
+            cursor = parents[i];
+        }
+    }
+    Ok(parents)
 }
 
 #[derive(Default)]
@@ -238,9 +322,9 @@ impl Index {
     }
 
     fn add(&mut self, mut row: Row) -> Result<()> {
-        let parent = self.folder(&row.path, true)?;
+        let parent = self.folder(&normalize(&row.path), true)?;
         let branch = &mut self.folders[parent];
-        row.depth = branch.row.as_ref().map_or(0, |r| r.depth + 1);
+        row.depth += branch.row.as_ref().map_or(0, |r| r.depth + 1);
         branch.documents.push(row);
         Ok(())
     }
@@ -250,7 +334,7 @@ impl Index {
         items.push(Row::header(
             "notebooks",
             "笔记本",
-            root.children.len() + root.documents.len(),
+            root.children.len() + root.documents.iter().filter(|r| r.depth == 0).count(),
         ));
         // 根目录与普通笔记本共用遍历顺序，未归档内容紧跟在一级目录之后。
         let mut stack = vec![(0, false)];
@@ -272,9 +356,63 @@ impl Index {
 #[derive(Default)]
 pub(super) struct Model {
     items: Vec<Row>,
+    /// 只有独立的未归档笔记可以从根节点去重。父文档和子文档须保留完整的层级关系。
+    recent_roots: Vec<String>,
 }
 
 impl Model {
+    fn notes(&mut self, notes: &Value, index: &mut Index) -> Result<()> {
+        let entries = sorted_notes(notes)?;
+        let parents = note_parents(&entries)?;
+        let mut children = vec![Vec::new(); entries.len()];
+        let mut roots = Vec::new();
+        for (i, parent) in parents.iter().enumerate() {
+            if let Some(p) = parent {
+                children[*p].push(i);
+            } else {
+                roots.push(i);
+            }
+        }
+
+        // 快捷分组只显示入口。折叠键、子文档计数和深度属于笔记本里的本体。
+        let shortcuts = entries.len() > 4 || entries.iter().any(|n| !n.row.path.is_empty());
+        let mut recent = Vec::new();
+        let mut favorites = Vec::new();
+        let mut documents = Vec::with_capacity(entries.len());
+        for (i, entry) in entries.into_iter().enumerate() {
+            let mut row = entry.row;
+            if shortcuts && !row.locked && recent.len() < 4 {
+                if row.path.is_empty() && parents[i].is_none() && children[i].is_empty() {
+                    self.recent_roots.push(row.id.clone());
+                }
+                recent.push(row.clone());
+            }
+            if shortcuts && row.favorite {
+                favorites.push(row.clone());
+            }
+            row.key = format!("note:{}", row.id);
+            row.count = children[i].len();
+            documents.push(Some(row));
+        }
+        for (key, title, group) in [("recent", "最近", recent), ("favorites", "收藏", favorites)]
+        {
+            if !group.is_empty() {
+                self.items.push(Row::header(key, title, group.len()));
+                self.items.extend(group);
+            }
+        }
+
+        // 同层顺序沿用快照排序。倒序压栈后以先序展开，折叠只需跳过更深的连续行。
+        let mut stack: Vec<_> = roots.into_iter().rev().map(|i| (i, 0)).collect();
+        while let Some((i, depth)) = stack.pop() {
+            let mut row = documents[i].take().context("文档层级重复")?;
+            row.depth = depth;
+            index.add(row)?;
+            stack.extend(children[i].iter().rev().map(|&child| (child, depth + 1)));
+        }
+        Ok(())
+    }
+
     /// 从同一库的快照构建顺序稳定的树。快照无法完整表达时返回错误，不沿用过期的可编辑身份。
     pub(super) fn build(notes: &Value, tables: &Value, notebooks: &Value) -> Result<Model> {
         let mut index = Index::new();
@@ -283,36 +421,8 @@ impl Model {
                 index.notebook(book)?;
             }
         }
-        let mut entries = Vec::new();
-        for raw in records(notes)? {
-            if raw["kind"].as_str().is_some_and(|k| k != "note") {
-                continue;
-            }
-            let row = Row::document(raw, Kind::Note)?;
-            let stamp = if row.locked { None } else { updated(raw) };
-            entries.push((stamp, row));
-        }
-        entries.sort_unstable_by(|(ta, a), (tb, b)| {
-            a.locked
-                .cmp(&b.locked)
-                .then(tb.cmp(ta))
-                .then(a.label.cmp(&b.label))
-                .then(a.id.cmp(&b.id))
-        });
-        let mut items = Vec::new();
-        // 少量未归档笔记已全部直接可见，收藏状态由行图标显示。
-        let shortcuts = entries.len() > 4 || entries.iter().any(|(_, row)| !row.path.is_empty());
-        let mut recent = Vec::new();
-        let mut favorites = Vec::new();
-        for (_, row) in entries {
-            if shortcuts && !row.locked && recent.len() < 4 {
-                recent.push(row.clone());
-            }
-            if shortcuts && row.favorite {
-                favorites.push(row.clone());
-            }
-            index.add(row)?;
-        }
+        let mut model = Model::default();
+        model.notes(notes, &mut index)?;
         let mut sheets = Vec::new();
         for raw in records(tables)? {
             if raw["kind"].as_str().is_some_and(|k| k != "table") {
@@ -329,15 +439,32 @@ impl Model {
         for sheet in sheets {
             index.add(sheet)?;
         }
-        for (key, title, group) in [("recent", "最近", recent), ("favorites", "收藏", favorites)]
-        {
-            if !group.is_empty() {
-                items.push(Row::header(key, title, group.len()));
-                items.extend(group);
+        index.flatten(&mut model.items);
+        Ok(model)
+    }
+
+    /// 展开目标所在的分组及祖先，保留目标本身和其他分支的折叠状态。
+    /// 未找到目标或该分支已可见时返回 false。
+    pub(super) fn reveal(&self, id: &str, collapsed: &mut HashSet<String>) -> bool {
+        let Some(at) = self
+            .items
+            .iter()
+            .rposition(|r| r.kind == Kind::Note && r.id == id && !r.key.is_empty())
+        else {
+            return false;
+        };
+        let mut changed = collapsed.remove("notebooks");
+        let mut depth = self.items[at].depth;
+        for ancestor in self.items[..at].iter().rev() {
+            if depth == 0 {
+                break;
+            }
+            if ancestor.depth < depth {
+                changed |= collapsed.remove(&ancestor.key);
+                depth = ancestor.depth;
             }
         }
-        index.flatten(&mut items);
-        Ok(Self { items })
+        changed
     }
 
     /// 分组和各级目录按独立的稳定键折叠。展开父目录时保留子目录原有状态。
@@ -345,11 +472,9 @@ impl Model {
         let mut out = Vec::new();
         let mut hidden_group = false;
         let mut hidden_depth = None;
-        let mut group = "";
-        let mut recent_roots = Vec::new();
+        let recent_visible = !collapsed.contains("recent");
         for item in &self.items {
             if item.kind == Kind::Header {
-                group = item.key.as_str();
                 hidden_group = false;
                 hidden_depth = None;
             } else if hidden_group || hidden_depth.is_some_and(|depth| item.depth > depth) {
@@ -357,19 +482,21 @@ impl Model {
             } else {
                 hidden_depth = None;
             }
-            // 最近已展开的未归档笔记不在根节点重复。收起最近后，笔记自动回到原位。
-            if item.kind == Kind::Note && item.path.is_empty() {
-                match group {
-                    "recent" => recent_roots.push(item.id.as_str()),
-                    "notebooks" if recent_roots.contains(&item.id.as_str()) => continue,
-                    _ => {}
-                }
+            if recent_visible
+                && item.kind == Kind::Note
+                && !item.key.is_empty()
+                && self.recent_roots.contains(&item.id)
+            {
+                continue;
             }
             let mut row = item.clone();
-            if row.key == "notebooks" {
-                row.count = row.count.saturating_sub(recent_roots.len());
+            if recent_visible && row.key == "notebooks" {
+                row.count = row.count.saturating_sub(self.recent_roots.len());
             }
-            if !row.key.is_empty() && collapsed.contains(&row.key) {
+            if !row.key.is_empty()
+                && (row.kind != Kind::Note || row.count > 0)
+                && collapsed.contains(&row.key)
+            {
                 row.collapsed = true;
                 if row.kind == Kind::Header {
                     hidden_group = true;
@@ -482,6 +609,19 @@ mod tests {
     }
 
     #[test]
+    fn daily_documents_keep_the_day_visible_without_overwriting_manual_titles() {
+        let mut day = json!({
+            "path":"日记", "date":"2026-12-29", "title":"2026-12-29",
+            "firstLine":"河边散步", "parentId":"month"
+        });
+        assert_eq!(note_label(&day), "29日  河边散步");
+        day["firstLine"] = Value::Null;
+        assert_eq!(note_label(&day), "29日");
+        day["title"] = json!("秋日傍晚");
+        assert_eq!(note_label(&day), "秋日傍晚");
+    }
+
+    #[test]
     fn latest_four_by_absolute_time_keep_distinct_same_day_records() -> Result<()> {
         let model = Model::build(
             &json!([
@@ -566,8 +706,189 @@ mod tests {
     }
 
     #[test]
+    fn parent_ids_survive_renames_and_reveal_only_the_selected_branch() -> Result<()> {
+        let mut notes = json!([
+            {"id":"day", "title":"29 日", "parentId":"month", "path":"生活/日记", "icon":"🧑‍🌾"},
+            {"id":"month", "title":"12 月", "parentId":"year", "path":"生活/日记"},
+            {"id":"other", "title":"12 月", "parentId":"year", "path":"生活/日记"},
+            {"id":"year", "title":"2026 年", "path":"生活/日记"},
+            {"id":"other-day", "title":"29 日", "parentId":"other", "path":"生活/日记"}
+        ]);
+        for title in ["2026 年", "这一年"] {
+            notes[3]["title"] = json!(title);
+            let model = Model::build(&notes, &json!([]), &json!([]))?;
+            let visible = rows(&model, &["recent"]);
+            let docs: Vec<_> = visible
+                .iter()
+                .filter(|row| row.kind == Kind::Note)
+                .map(|row| (row.key.as_str(), row.depth, row.count))
+                .collect();
+            assert_eq!(
+                docs,
+                [
+                    ("note:year", 2, 2),
+                    ("note:month", 3, 1),
+                    ("note:day", 4, 0),
+                    ("note:other", 3, 1),
+                    ("note:other-day", 4, 0)
+                ]
+            );
+            let mut closed = [
+                "notebooks",
+                "path:生活",
+                "path:生活/日记",
+                "note:year",
+                "note:month",
+                "note:other",
+                "note:day",
+                "recent",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+            assert!(!model.reveal("gone", &mut closed));
+            assert!(model.reveal("day", &mut closed));
+            assert!(!model.reveal("day", &mut closed));
+            assert_eq!(closed.len(), 3);
+            assert!(
+                closed.contains("recent")
+                    && closed.contains("note:day")
+                    && closed.contains("note:other")
+            );
+            let selected = model.rows(&closed);
+            assert!(!selected.iter().any(|row| row.id == "other-day"));
+            assert!(
+                selected
+                    .iter()
+                    .any(|row| row.id == "day" && row.icon == "🧑‍🌾")
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recent_and_favorites_do_not_split_the_document_hierarchy() -> Result<()> {
+        let model = Model::build(
+            &json!([
+                {"id":"a", "favorite":true}, {"id":"b", "parentId":"a"},
+                {"id":"c", "parentId":"b"}, {"id":"d"}, {"id":"e"}
+            ]),
+            &json!([]),
+            &json!([]),
+        )?;
+        let visible = rows(&model, &[]);
+        assert_eq!(
+            visible.iter().find(|r| r.key == "notebooks").unwrap().count,
+            2
+        );
+        assert_eq!(visible.iter().filter(|r| r.id == "d").count(), 1);
+        assert!(
+            visible
+                .iter()
+                .filter(|r| r.key.is_empty())
+                .all(|r| r.count == 0 && r.depth == 0)
+        );
+        assert!(visible.iter().any(|r| r.key == "note:c" && r.depth == 2));
+        let folded = rows(&model, &["note:a"]);
+        assert!(
+            folded
+                .iter()
+                .any(|r| r.id == "a" && r.collapsed && r.count == 1)
+        );
+        assert!(
+            folded
+                .iter()
+                .any(|r| r.id == "a" && r.favorite && !r.collapsed)
+        );
+        assert!(
+            !folded
+                .iter()
+                .any(|r| r.key == "note:b" || r.key == "note:c")
+        );
+        assert!(folded.iter().any(|r| r.id == "b" && r.key.is_empty()));
+        assert!(folded.iter().any(|r| r.key == "note:e"));
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_links_do_not_hide_notes_or_expose_locked_metadata() -> Result<()> {
+        let model = Model::build(
+            &json!([
+                {"id":"a", "parentId":"b"}, {"id":"b", "parentId":"c"},
+                {"id":"c", "parentId":"b"}, {"id":"self", "parentId":"self"},
+                {"id":"locked", "locked":true, "parentId":"b", "title":"私密", "path":"隐藏"},
+                {"id":"public", "parentId":"locked"},
+                {"id":"outside", "parentId":"b", "path":"其他"},
+                {"id":"orphan", "parentId":"missing"},
+                {"id":"pending", "conflict":true}, {"id":"child", "parentId":"pending"},
+                {"id":"deleted", "deleted":true}, {"id":"survivor", "parentId":"deleted"}
+            ]),
+            &json!([]),
+            &json!([]),
+        )?;
+        let visible = rows(&model, &["recent", "note:locked"]);
+        assert!(visible.iter().any(|r| r.id == "locked" && !r.collapsed));
+        let found: HashMap<_, _> = visible
+            .iter()
+            .filter(|r| r.kind == Kind::Note)
+            .map(|r| (r.id.as_str(), (r.depth, r.count)))
+            .collect();
+        assert_eq!(found.len(), 10);
+        for id in [
+            "c", "self", "locked", "public", "orphan", "child", "survivor",
+        ] {
+            assert_eq!(found[id], (0, 0));
+        }
+        assert_eq!(found["b"], (0, 1));
+        assert_eq!(found["a"], (1, 0));
+        assert_eq!(found["outside"], (1, 0));
+        assert!(
+            !visible
+                .iter()
+                .any(|r| r.label == "私密" || r.path == "隐藏")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn very_deep_chains_keep_stable_order_without_call_stack_growth() -> Result<()> {
+        const COUNT: usize = 8192;
+        let notes = Value::Array(
+            (0..COUNT)
+                .map(|i| {
+                    json!({
+                        "id": format!("{i:04}"),
+                        "parentId": format!("{:04}", i + 1),
+                        "title": "同名"
+                    })
+                })
+                .collect(),
+        );
+        let model = Model::build(&notes, &json!([]), &json!([]))?;
+        let folded = rows(&model, &["recent", "note:8191"]);
+        assert_eq!(folded.iter().filter(|r| r.kind == Kind::Note).count(), 1);
+        let mut closed = [
+            "recent".to_owned(),
+            "note:8191".to_owned(),
+            "note:0001".to_owned(),
+        ]
+        .into_iter()
+        .collect();
+        assert!(model.reveal("0000", &mut closed));
+        let all = model.rows(&closed);
+        assert_eq!(all.iter().filter(|r| r.kind == Kind::Note).count(), COUNT);
+        assert!(
+            all.last()
+                .is_some_and(|r| r.id == "0000" && r.depth == COUNT - 1)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn malformed_batches_do_not_create_arbitrary_edit_targets() {
         assert!(Model::build(&json!({}), &json!([]), &json!([])).is_err());
+        let duplicate = json!([{"id":"same","path":"A"},{"id":"same","path":"B"}]);
+        assert!(Model::build(&duplicate, &json!([]), &json!([])).is_err());
         let books = json!([{"id":"a","rev":"r1","path":"春"},{"id":"b","rev":"r2","path":"春"}]);
         assert!(Model::build(&json!([]), &json!([]), &books).is_err());
     }

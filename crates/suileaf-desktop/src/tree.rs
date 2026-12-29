@@ -1,4 +1,4 @@
-//! 主窗口的笔记树。列表只取轻量快照，改名才读取目标笔记的完整版本。
+//! 主窗口的笔记树。列表只取轻量快照，新建子文档或确认改名时核对原始修订。
 //! 侧栏借用单行输入组件，切换焦点或退出编辑均不清空正文页面的表单。
 
 mod model;
@@ -13,6 +13,7 @@ use crate::ui::*;
 use model::{Kind, Model, Row};
 
 const FIELD: &str = "tree.title";
+const DRAFT: &str = "draft";
 
 /// 绑定开始输入时的对象和修订。后台刷新可移动可见行，不能把旧输入套用到新对象。
 struct Edit {
@@ -33,6 +34,7 @@ pub struct SidebarTree {
     residual: f32,
     edit: Option<Edit>,
     route: Option<Route>,
+    open_note_id: Option<String>,
     drawn: bool,
 }
 
@@ -44,6 +46,10 @@ impl SidebarTree {
         }
         if ctx.status["unlocked"] != true {
             return Ok(());
+        }
+        if self.vault_id.is_null() {
+            // 打开笔记库时先呈现文档结构，避免最近和收藏重复占满首屏。
+            self.collapsed.extend(["recent".into(), "favorites".into()]);
         }
         self.vault_id = ctx.status["vaultId"].clone();
         let model = ctx.call(json!({"op":"sidebar"})).and_then(|snapshot| {
@@ -62,26 +68,111 @@ impl SidebarTree {
                 return Err(error.context("未能刷新笔记树"));
             }
         }
-        self.rebuild();
-        ctx.sidebar_dirty = false;
-        if let Some(edit) = &mut self.edit {
-            if let Some(at) = edit.locate(&self.rows) {
-                edit.at = at;
-            } else {
-                self.cancel(ctx);
-                ctx.error("侧栏条目已移除或上锁，请重新选择");
-            }
+        if !self.rebuild() {
+            self.cancel(ctx);
+            ctx.error("侧栏条目已移除或上锁，请重新选择");
         }
+        ctx.sidebar_dirty = false;
         ctx.redraw();
         Ok(())
     }
 
-    fn rebuild(&mut self) {
+    /// 空白文档与待命名的笔记本只在界面中占一行。离开空稿不会写入数据库。
+    fn rebuild(&mut self) -> bool {
         self.rows = self.model.rows(&self.collapsed);
+        if self.open_note_id.is_none() {
+            self.insert_draft();
+        }
+        let mut bound = true;
+        if let Some(edit) = self.edit.as_mut() {
+            if let Some(at) = edit.locate(&self.rows) {
+                edit.at = at;
+                if edit.create {
+                    edit.at += 1;
+                    self.rows.insert(edit.at, Row::new(Kind::Folder, ""));
+                }
+            } else {
+                bound = false;
+            }
+        }
         self.offset = self
             .offset
             .min(self.rows.len().saturating_sub(self.capacity));
         self.drawn = false;
+        bound
+    }
+
+    fn insert_draft(&mut self) {
+        let key = match &self.route {
+            Some(Route::New(None)) => "notebooks".to_owned(),
+            Some(Route::NewIn(path)) => format!("path:{path}"),
+            Some(Route::NewChild { parent_id, .. }) => format!("note:{parent_id}"),
+            _ => return,
+        };
+        let Some(at) = self.rows.iter().position(|r| r.key == key && !r.locked) else {
+            return;
+        };
+        let parent = &mut self.rows[at];
+        if let Some(Route::NewChild { path, .. }) = &self.route
+            && *path != parent.path
+        {
+            return;
+        }
+        parent.count += 1;
+        // 首篇子文档仍是草稿时，模型中的父项还没有可折叠的持久化子节点。
+        parent.collapsed = self.collapsed.contains(&parent.key);
+        if parent.collapsed {
+            return;
+        }
+        let mut draft = Row::new(Kind::Note, "未命名");
+        draft.key = DRAFT.into();
+        draft.depth = parent.depth + usize::from(parent.kind != Kind::Header);
+        self.rows.insert(at + 1, draft);
+    }
+
+    /// 只在切换文档或首次保存草稿后展开祖先，不抢回用户手动折叠的目录。
+    fn follow(&mut self, route: &Route, open_id: Option<&str>) -> bool {
+        if self.route.as_ref() == Some(route) && self.open_note_id.as_deref() == open_id {
+            return false;
+        }
+        let had_draft = self.open_note_id.is_none()
+            && matches!(
+                self.route,
+                Some(Route::New(None) | Route::NewIn(_) | Route::NewChild { .. })
+            );
+        self.route = Some(route.clone());
+        self.open_note_id = open_id.map(str::to_owned);
+        let mut changed = had_draft;
+        if let Some(id) = open_id {
+            changed |= self.model.reveal(id, &mut self.collapsed);
+        } else {
+            match route {
+                Route::NewChild { parent_id, .. } => {
+                    self.model.reveal(parent_id, &mut self.collapsed);
+                    let key = format!("note:{parent_id}");
+                    self.collapsed.remove(&key);
+                    // 最近分组去重时，单独的根笔记可能只在快捷区可见。
+                    if !self.rows.iter().any(|r| r.key == key) {
+                        self.collapsed.insert("recent".into());
+                    }
+                    changed = true;
+                }
+                Route::NewIn(path) => {
+                    self.expand(path);
+                    changed = true;
+                }
+                Route::New(None) => {
+                    self.collapsed.remove("notebooks");
+                    changed = true;
+                }
+                Route::Note(id) => changed |= self.model.reveal(id, &mut self.collapsed),
+                _ => {}
+            }
+        }
+        if changed {
+            self.rebuild();
+        }
+        true
     }
 
     /// 由宿主统一的 form::handle 先处理输入法与选区。只截获属于侧栏的剩余事件。
@@ -117,6 +208,7 @@ impl SidebarTree {
         self.residual += delta;
         let steps = (self.residual / view::STEP).trunc() as isize;
         self.residual -= steps as f32 * view::STEP;
+        self.drawn &= steps == 0;
         self.offset = self
             .offset
             .saturating_add_signed(steps)
@@ -124,7 +216,11 @@ impl SidebarTree {
     }
 
     pub fn cancel(&mut self, ctx: &mut Ctx) {
-        if self.edit.take().is_some() || ctx.focused(FIELD) {
+        let previous = self.edit.take();
+        if previous.as_ref().is_some_and(|edit| edit.create) {
+            self.rebuild();
+        }
+        if previous.is_some() || ctx.focused(FIELD) {
             ctx.set(FIELD, "");
             if ctx.focused(FIELD) {
                 ctx.focus("");
@@ -133,24 +229,27 @@ impl SidebarTree {
     }
 
     fn begin(&mut self, ctx: &mut Ctx, at: usize, create: bool) -> Result<()> {
-        let target = self.rows.get(at).context("未找到侧栏条目")?;
+        let target = self.rows.get(at).cloned().context("未找到侧栏条目")?;
         if create {
             ensure!(target.key == "notebooks", "未找到笔记本分组");
         } else {
-            ensure!(editable(target), "请先解锁或选择可重命名的条目");
+            ensure!(editable(&target), "请先解锁或选择可重命名的条目");
             ensure!(
                 target.kind != Kind::Table
                     || !matches!(&self.route, Some(Route::Table(id)) if *id == target.id),
                 "请点按当前表格的标题修改名称"
             );
         }
-        ctx.set(FIELD, if create { "" } else { &target.title });
-        ctx.focus(FIELD);
-        self.edit = Some(Edit {
-            at,
-            create,
-            target: target.clone(),
-        });
+        self.cancel(ctx);
+        if create {
+            self.collapsed.remove("notebooks");
+            ctx.set(FIELD, "");
+        } else {
+            ctx.set(FIELD, &target.title);
+        }
+        ctx.form.select_all(FIELD);
+        self.edit = Some(Edit { at, create, target });
+        self.rebuild();
         Ok(())
     }
 
@@ -190,20 +289,43 @@ impl SidebarTree {
                 };
                 match action {
                     "tree.rename" => self.begin(ctx, at, false)?,
-                    "tree.new" if row.kind == Kind::Folder => {
+                    "tree.new" if row.kind == Kind::Folder && !row.path.is_empty() => {
                         self.cancel(ctx);
+                        self.route = None;
                         ctx.go(Route::NewIn(row.path));
                     }
-                    "tree.open" => {
+                    "tree.new" if row.kind == Kind::Note && editable(&row) => {
+                        let current = ctx.call(json!({"op":"metadata","id":row.id}))?;
+                        verify_record(&row, &current, "note")?;
+                        self.cancel(ctx);
+                        self.route = None;
+                        ctx.go(Route::NewChild {
+                            parent_id: row.id,
+                            path: row.path,
+                        });
+                    }
+                    "tree.icon" if row.kind == Kind::Note && editable(&row) => {
+                        if let Some(anchor) = self.icon_anchor(at) {
+                            self.cancel(ctx);
+                            ctx.pick_icon(&row.id, &row.rev, &row.icon, anchor);
+                        }
+                    }
+                    "tree.fold"
+                        if row.kind == Kind::Note && row.count > 0 && !row.key.is_empty() =>
+                    {
+                        self.cancel(ctx);
+                        self.toggle(row.key);
+                    }
+                    "tree.open" if row.key != DRAFT => {
                         self.cancel(ctx);
                         match row.kind {
-                            Kind::Header | Kind::Folder => {
-                                if !self.collapsed.remove(&row.key) {
-                                    self.collapsed.insert(row.key);
+                            Kind::Header | Kind::Folder => self.toggle(row.key),
+                            Kind::Note => {
+                                if self.open_note_id.as_deref() == Some(&row.id) {
+                                    self.route = None;
                                 }
-                                self.rebuild();
+                                ctx.go(Route::Note(row.id));
                             }
-                            Kind::Note => ctx.go(Route::Note(row.id)),
                             Kind::Table => ctx.go(Route::Table(row.id)),
                         }
                     }
@@ -212,6 +334,13 @@ impl SidebarTree {
             }
         }
         Ok(())
+    }
+
+    fn toggle(&mut self, key: String) {
+        if !self.collapsed.remove(&key) {
+            self.collapsed.insert(key);
+        }
+        self.rebuild();
     }
 
     fn accept(&mut self, ctx: &mut Ctx) -> Result<()> {
@@ -243,7 +372,6 @@ impl SidebarTree {
                     .offset
                     .clamp(index.saturating_sub(self.capacity.saturating_sub(1)), index);
             }
-            ctx.toast("已新建笔记本");
             return Ok(());
         }
         if row.title == name {
@@ -270,7 +398,6 @@ impl SidebarTree {
             );
             self.cancel(ctx);
             self.refresh(ctx).context("名称已保存，暂时无法刷新列表")?;
-            ctx.toast("已重命名");
             return Ok(());
         }
         self.cancel(ctx);
@@ -318,22 +445,27 @@ fn renamed_path(path: &str, name: &str) -> Result<String> {
     })
 }
 
+fn verify_record(row: &Row, current: &Value, kind: &str) -> Result<()> {
+    ensure!(
+        editable(row)
+            && current["kind"] == kind
+            && current["id"] == row.id
+            && current["rev"] == row.rev
+            && current["deleted"] == false
+            && current["locked"] == false
+            && current["conflict"] != true,
+        "笔记状态已变化，请刷新后重试"
+    );
+    Ok(())
+}
+
 fn rename_request(row: &Row, title: &str, mut current: Value) -> Result<Value> {
     let kind = match row.kind {
         Kind::Note => "note",
         Kind::Table => "table",
         _ => bail!("无法重命名此条目"),
     };
-    ensure!(
-        editable(row)
-            && current["kind"] == kind
-            && current["id"] == row.id
-            && current["rev"] == row.rev
-            && current["deleted"] != true
-            && current["locked"] != true
-            && current["conflict"] != true,
-        "笔记状态已变化，请刷新后重新命名"
-    );
+    verify_record(row, &current, kind)?;
     let fields = current.as_object_mut().context("记录格式无效")?;
     for key in [
         "id",
@@ -353,3 +485,13 @@ fn rename_request(row: &Row, title: &str, mut current: Value) -> Result<Value> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl SidebarTree {
+    pub(crate) fn visible_row(&self, key: &str) -> Result<usize> {
+        self.rows
+            .iter()
+            .rposition(|row| row.key == key)
+            .context("未找到预期的文档树行")
+    }
+}

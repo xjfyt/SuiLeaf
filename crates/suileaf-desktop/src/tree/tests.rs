@@ -79,7 +79,7 @@ fn inline_edits_keep_editor_form_and_target_the_original_record() -> Result<()> 
 
 #[test]
 fn stale_deleted_and_protected_rows_cannot_be_renamed() -> Result<()> {
-    let item = json!({"id":"n1","kind":"note","rev":"a","title":"示例","body":"记录"});
+    let item = json!({"id":"n1","kind":"note","rev":"a","title":"示例","body":"记录","locked":false,"deleted":false});
     let rows = Model::build(&json!([item]), &json!([]), &json!([]))?.rows(&HashSet::new());
     let row = rows.iter().find(|r| r.id == "n1").unwrap();
     for (field, value) in [
@@ -116,5 +116,136 @@ fn tree_scroll_accumulates_trackpad_deltas_and_stops_at_ends() -> Result<()> {
     assert_eq!(tree.offset, tree.rows.len() - 1);
     tree.scroll(view::STEP * -100.);
     assert_eq!(tree.offset, 0);
+    Ok(())
+}
+
+#[test]
+fn new_child_expands_ancestors_and_swaps_blank_title_for_the_saved_id() -> Result<()> {
+    let mut source = json!([
+        {"id":"year","title":"2026 年","path":"日记"},
+        {"id":"month","title":"12 月","path":"日记","parentId":"year"}
+    ]);
+    let route = Route::NewChild {
+        parent_id: "month".into(),
+        path: "日记".into(),
+    };
+    let mut tree = SidebarTree {
+        model: Model::build(&source, &json!([]), &json!([]))?,
+        collapsed: [
+            "recent",
+            "notebooks",
+            "path:日记",
+            "note:year",
+            "note:month",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect(),
+        ..SidebarTree::default()
+    };
+    tree.rebuild();
+    assert!(tree.follow(&route, None));
+    let month = tree
+        .rows
+        .iter()
+        .position(|r| r.key == "note:month")
+        .unwrap();
+    assert_eq!(tree.rows[month].count, 1);
+    assert_eq!(tree.rows[month + 1].key, DRAFT);
+    assert_eq!(tree.rows[month + 1].depth, 3);
+    assert!(!editable(&tree.rows[month + 1]));
+
+    // 主动收起父项后，下一帧不能因光标闪烁或按键又自动展开。
+    tree.toggle("note:month".into());
+    assert!(!tree.follow(&route, None));
+    assert!(tree.rows.iter().all(|r| r.key != DRAFT));
+    source
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"day","path":"日记","parentId":"month","title":"29 日"}));
+    tree.model = Model::build(&source, &json!([]), &json!([]))?;
+    tree.rebuild();
+    assert!(tree.follow(&route, Some("day")));
+    assert_eq!(tree.rows[month + 1].key, "note:day");
+    assert_eq!(tree.rows[month + 1].depth, 3);
+    assert_eq!(tree.rows[month].count, 1);
+    assert!(tree.rows.iter().all(|r| r.key != DRAFT));
+
+    assert!(tree.follow(&Route::NewIn("日记".into()), None));
+    assert!(tree.rows.iter().any(|r| r.key == DRAFT && r.depth == 1));
+    assert!(tree.follow(&Route::Today, None));
+    assert!(tree.rows.iter().all(|r| r.key != DRAFT));
+    Ok(())
+}
+
+#[test]
+fn child_action_rechecks_the_parent_revision_and_icon_uses_the_visible_anchor() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ctx = Ctx::new(temp.path().join("vault"))?;
+    ctx.call(json!({"op":"create","password":uuid::Uuid::new_v4().to_string()}))?;
+    ctx.refresh(false)?;
+    let note = ctx.call(json!({"op":"save","kind":"note","data":{
+        "title":"日记","path":"生活","icon":"🌿","body":"草稿"
+    }}))?;
+    let id = note["id"].as_str().unwrap().to_owned();
+    let mut tree = SidebarTree::default();
+    tree.refresh(&mut ctx)?;
+    tree.area = Rect::new(8., 85., 206., 340.);
+    tree.capacity = 10;
+    tree.drawn = true;
+    let at = tree.rows.iter().position(|r| r.id == id).unwrap();
+    let action = format!("tree.new:{at}");
+    tree.action(&mut ctx, &action)?;
+    assert_eq!(
+        ctx.next.take(),
+        Some(Route::NewChild {
+            parent_id: id.clone(),
+            path: "生活".into()
+        })
+    );
+    tree.action(&mut ctx, &format!("tree.icon:{at}"))?;
+    let req = ctx.icon_request.take().unwrap();
+    assert_eq!(req.id, id);
+    assert_eq!(req.rev, note["rev"]);
+    assert_eq!(req.icon, "🌿");
+    assert!(tree.area.contains(req.anchor.x, req.anchor.y));
+    ctx.call(
+        json!({"op":"save","kind":"note","id":note["id"],"rev":note["rev"],
+        "data":{"title":"已更新","path":"生活","body":"另一个窗口修改后"}}),
+    )?;
+    assert!(tree.action(&mut ctx, &action).is_err());
+    assert!(ctx.next.is_none());
+    tree.refresh(&mut ctx)?;
+    tree.action(&mut ctx, &format!("tree.icon:{at}"))?;
+    assert!(ctx.icon_request.is_none());
+    Ok(())
+}
+
+#[test]
+fn notebook_input_preserves_header_and_rename_replaces_the_selected_title() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut ctx = Ctx::new(temp.path().join("vault"))?;
+    let mut tree = SidebarTree {
+        model: Model::build(
+            &json!([]),
+            &json!([]),
+            &json!([{"id":"book","path":"阅读","rev":"v1"}]),
+        )?,
+        ..SidebarTree::default()
+    };
+    tree.rebuild();
+    tree.begin(&mut ctx, 0, true)?;
+    assert!(tree.rows[0].key == "notebooks" && tree.edit.as_ref().unwrap().at == 1);
+    assert_eq!(tree.rows[2].title, "阅读");
+    tree.cancel(&mut ctx);
+    assert_eq!(tree.rows.len(), 2);
+    tree.begin(&mut ctx, 1, false)?;
+    assert_eq!(ctx.field(FIELD), "阅读");
+    assert!(
+        matches!(crate::form::handle(&mut ctx, Input::Insert("随笔".into()))?, Some(Input::Change(id)) if id == FIELD)
+    );
+    assert_eq!(ctx.field(FIELD), "随笔");
+    tree.cancel(&mut ctx);
+    assert_eq!(tree.rows[1].title, "阅读");
     Ok(())
 }
