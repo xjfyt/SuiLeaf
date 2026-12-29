@@ -1,0 +1,68 @@
+# 共享命令与数据合同
+
+> **维护提示** — 变更请求、响应、默认值、权限或错误行为时，与原生宿主和隔离回归同步更新。
+> **最后验证** — 2026-12-29（共享服务与三套宿主接口核对）
+> **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
+
+## 一、调用约定
+
+Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` 传入含 `op` 的 JSON 对象。调用方持有独占的可变访问权。结果为 JSON 值或错误。手机端的响应封装见[桥接说明](02-native-bridge.md)。命令只允许由受信任的原生宿主产生。未知操作失败。正文、表格、附件和远端同步结果均为数据，不能请求执行命令。
+
+参数名后的问号表示可选。时间为 ISO 8601，日记归属日期采用 YYYY-MM-DD。所有写入后的本地确认均以方法成功返回为准。返回数据只供已授权的当前会话使用，切换页面或锁定后不得应用过期回执。
+
+## 二、库和身份
+
+| 操作 | 参数 | 返回与约束 |
+| --- | --- | --- |
+| status | 无 | exists、unlocked、syncing、pending、conflicts、configured、autoSync。解锁后附 vaultId、lastSync 和 syncError |
+| appearance、setAppearance | 写入需 mode 和 accent | 锁定时也可用。返回模式 system、light 或 abyss 与强调色 blue、teal、violet 或 rose。默认 system 和 blue，仅本机有效 |
+| create | password | 仅限新库，密码至少八个字符。返回一次性的显示字段 recoveryCode，妥善保管 |
+| unlock、verifyPassword | password | 解锁返回状态。验证要求已打开库，成功返回空对象 |
+| recover | code、newPassword | 使用库恢复码更换本机主密码并解锁。独立密码不受影响 |
+| lock | 无 | 取消同步，关闭当前会话并返回锁定状态。若仍有网络调用，短时间内拒绝重新打开 |
+
+## 三、版本与记录
+
+保存请求示例使用合成内容。
+
+```json
+{"op":"save","kind":"note","data":{"title":"周末","date":"2030-03-02","body":"## 今日\n\n散步。","tags":["户外"]}}
+```
+
+返回对象包含 id、kind、rev、deleted 和 locked。再次保存须在请求顶层带回 id、rev。data 是完整业务内容，更新时保留未编辑的扩展字段。笔记正文为 body，目录为 path，收藏为 favorite。附件使用 name 和 base64，单件新增限制 16 MiB。引用格式包括 `asset://标识`、`[[标识|名称]]` 和 `![[table:标识]]`。
+
+| 操作 | 参数 | 行为 |
+| --- | --- | --- |
+| notebooks、createNotebook | 列举无需参数，创建传 path | 返回显式笔记本数组或新建记录。空本保留，旧文档隐式路径按 note.path 和 table.path 另行分组 |
+| renameNotebook | path、newPath、rev | 核验原路径和版本，事务内移动可读子项。updated 含笔记本本身，skippedLocked、skippedConflicts、skippedDeleted 均为全库跳过计数 |
+| sidebar | 无 | 单一快照返回 notes、tables、notebooks。独立锁与冲突不返回标题或路径。可读笔记标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| list | kind?、deletedOnly? | 当前记录数组。独立锁、冲突、删除和附件仅显示受限元数据 |
+| metadata | id | 读取最新修订和保护状态，不返回正文 |
+| overview | 无 | 笔记以及其他类型中锁定或已删除的记录，适合移动首页 |
+| get、getRevision | id、password?，指定版本另传 rev、passwords? | 单个对象。独立锁必须验证单篇密码 |
+| save | kind、data、id?、rev?、password? | note、row、table 或 asset。新记录可省略 id，缺少 rev 时不会覆盖已存在的对象 |
+| search | query、date?、path?、tag? | 可读笔记数组，支持子目录、标签和日期联合筛选 |
+| today | date | entries 同日多篇，anniversaries 往年同月同日。查询不建空文档 |
+| delete、history | id、password?，删除另传 rev | 软删除返回空对象。历史返回版本数组 |
+| restore | id、rev、targetRev?、password? | 不指定目标可恢复回收站，指定目标产生新的当前版本 |
+| protect | id、rev、oldPassword?、newPassword? | 保护笔记与关联内容。去除保护须验证原密码并省略新密码 |
+| conflicts、resolve | 列举无需参数。解决需要 id、rev、chosenRev、password?、passwords? | 冲突对象的 rev 是整组候选的令牌。chosenRev 取自 choices 中的成员 |
+
+当多个候选版本在不同设备采用了不同密码，getRevision 和 resolve 可在 passwords 对象中按修订号分别传入旧密码。其余分支沿用 password。若裁决结果需要保护，password 同时是最终保护密码。凭据只用于本次命令。如果冲突涉及加锁的所属笔记，ownerChoices 返回需要核验的所属修订摘要。先处理关联记录，再处理所属笔记，最终使用相同的保护密码。
+
+## 四、表格、文件和同步
+
+| 操作 | 参数 | 返回与约束 |
+| --- | --- | --- |
+| tables | 无 | 内建 ledger 及可用自定义表。表定义和行分别使用 save，行通过 tableId 引用表 |
+| query | tableId、view? | 筛选行、分组、汇总及错误，具体字段见[数据表](../04-modules/02-tables.md) |
+| csvPreview、csvImport | text、导入时可附 title | 首行列名，识别 CSV/TSV。预览返回列和行，导入返回新建行数和表定义 |
+| csvExport | tableId、view? | CSV text、count、排除项和错误。输出遵从筛选范围与所选列 |
+| importPreview、import | path、format，导入附 fingerprint | format 为 siyuan 或 markdown。确认预检报告后带回指纹，来源变化时拒绝。导入返回 imported、skipped、report |
+| backup、export | path | 指定不存在的备份文件或明文目录，均返回结果报告。同步中暂缓 |
+| restoreBackup | path、password，或 path、code、newPassword | 从归档恢复到尚不存在的目录并打开 |
+| syncConfig、configure、clearSync | 设置时传 config | 读取不含凭据。更改目标必须提供新凭据。清除只影响本机 |
+| probe、bootstrap | config，新设备另传 password | 检验条件写或从远端建立本机库。后者启动异步同步 |
+| sync、tick | 无 | 手动发起或前台自动调度，返回当前状态。轮询 status 检查结果 |
+
+配置字段见[配置说明](../03-config/01-privacy.md)。自动同步失败时进行限频重试。修改保护范围、合并冲突和变更目标前须等待同步结束。外部宿主只显示脱敏错误，不得打印请求、响应或原始网络错误。

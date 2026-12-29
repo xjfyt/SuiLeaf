@@ -1,0 +1,20 @@
+[package]
+name = "suileaf-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+base64 = "0.22"
+chrono = "0.4"
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+uuid = { version = "1", features = ["v4", "v5"] }
+zeroize = "1"
+suileaf-backup = { path = "../suileaf-backup" }
+suileaf-import = { path = "../suileaf-import" }
+suileaf-store = { path = "../suileaf-store" }
+suileaf-sync = { path = "../suileaf-sync" }
+suileaf-tables = { path = "../suileaf-tables" }
