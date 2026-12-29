@@ -15,7 +15,7 @@ def chunk(tag: bytes, data: bytes) -> bytes:
 
 def ios_icon(size: int = 1024) -> bytes:
     layers = _layers(ROOT / "packaging/assets/suileaf.svg")
-    # iOS supplies the icon mask. Keep the first layer's solid color to the edge.
+    # iOS supplies the icon mask. Keep the background gradient to the edge.
     edge = [0j, 128 + 0j, 128 + 128j, 128j, 0j]
     rgba = _raster([(layers[0][0], edge)] + layers, size)
     pitch = 1 + 4 * size

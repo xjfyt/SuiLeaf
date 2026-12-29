@@ -1,6 +1,6 @@
 """Render the bundled SuiLeaf vector paths as ICO or ICNS with Python 3.9+.
 
-This intentionally accepts only the project's closed, solid M/L/C/Z paths.
+The closed M/L/C/Z paths support RGB fills and vertical two-stop gradients.
 Unsupported SVG additions fail packaging rather than silently losing artwork.
 """
 from __future__ import annotations
@@ -55,20 +55,55 @@ def _polygon(path: str) -> list[complex]:
     raise ValueError("图标路径未闭合")
 
 
+def _rgb(value: str) -> bytes:
+    if not re.fullmatch(r"#[0-9A-Fa-f]{6}", value):
+        raise ValueError("图标填充色应为十六进制 RGB")
+    return bytes.fromhex(value[1:])
+
+
+def _gradients(defs: ET.Element) -> dict[str, tuple[bytes, bytes]]:
+    """Support only local, full-height gradients with exactly two opaque stops."""
+    colors = {}
+    for node in defs:
+        name = node.get("id", "")
+        expected = {"id": name, "gradientUnits": "userSpaceOnUse",
+                    "x1": "0", "y1": "0", "x2": "0", "y2": "128"}
+        if (node.tag != _SVG + "linearGradient" or node.attrib != expected
+                or len(node) != 2 or name in colors or not re.fullmatch("[a-zA-Z]+", name)):
+            raise ValueError("图标仅支持唯一命名的纵向双端渐变")
+        stops = []
+        for index, stop in enumerate(node):
+            color = stop.get("stop-color", "")
+            if (stop.tag != _SVG + "stop" or len(stop)
+                    or stop.attrib != {"offset": str(index), "stop-color": color}):
+                raise ValueError("图标渐变节点格式错误")
+            stops.append(_rgb(color))
+        colors[name] = (stops[0], stops[1])
+    return colors
+
+
 def _layers(svg: Path) -> list:
     root = ET.parse(svg).getroot()
     if root.tag != _SVG + "svg" or root.attrib != {"viewBox": "0 0 128 128"}:
         raise ValueError("图标必须使用 128 × 128 画布")
-    if not 1 <= len(root) <= 255:
+    gradients = {}
+    paths = list(root)
+    if paths and paths[0].tag == _SVG + "defs" and not paths[0].attrib:
+        gradients = _gradients(paths.pop(0))
+    if not 1 <= len(paths) <= 255:
         raise ValueError("图标路径数量超出范围")
     layers = []
-    for node in root:
+    for node in paths:
         if node.tag != _SVG + "path" or len(node) or set(node.attrib) != {"fill", "d"}:
-            raise ValueError("图标仅支持纯色填充路径")
+            raise ValueError("图标仅支持已定义的填充路径")
         fill = node.attrib["fill"]
-        if not re.fullmatch(r"#[0-9A-Fa-f]{6}", fill):
-            raise ValueError("图标填充色应为十六进制 RGB")
-        layers.append((bytes.fromhex(fill[1:]), _polygon(node.attrib["d"])))
+        if match := re.fullmatch(r"url\(#([a-zA-Z]+)\)", fill):
+            if match[1] not in gradients:
+                raise ValueError("图标引用了不存在的渐变")
+            paint = gradients[match[1]]
+        else:
+            paint = (_rgb(fill),) * 2
+        layers.append((paint, _polygon(node.attrib["d"])))
     return layers
 
 
@@ -97,9 +132,9 @@ def _raster(layers: list, size: int) -> bytes:
         _paint(pixels, polygon, i)
 
     @functools.lru_cache(maxsize=4096)
-    def color(samples: bytes) -> bytes:
-        # Average opaque colours only. PNG stores straight alpha.
-        colors = [layers[i - 1][0] for i in samples if i]
+    def color(palette: tuple[bytes, ...], samples: bytes) -> bytes:
+        # Include the gradient palette when caching repeated pixels and edge shapes.
+        colors = [palette[i - 1] for i in samples if i]
         if not colors:
             return bytes(4)
         rgb = bytes(round(sum(c) / len(colors)) for c in zip(*colors))
@@ -108,9 +143,12 @@ def _raster(layers: list, size: int) -> bytes:
     rows = bytearray()
     for y in range(0, side, _SAMPLES):
         rows.append(0)  # PNG filter type 0
+        t = (y + _SAMPLES / 2) / side
+        palette = tuple(bytes(round(a + t * (b - a)) for a, b in zip(top, bottom))
+                        for (top, bottom), _ in layers)
         band = pixels[y:y + _SAMPLES]
         for x in range(0, side, _SAMPLES):
-            rows.extend(color(b"".join(row[x:x + _SAMPLES] for row in band)))
+            rows.extend(color(palette, b"".join(row[x:x + _SAMPLES] for row in band)))
     return bytes(rows)
 
 
@@ -152,3 +190,13 @@ def make_icon(svg: Path, destination: Path) -> None:
     data = encoder(_layers(svg))
     with destination.open("xb") as output:
         output.write(data)
+
+
+if __name__ == "__main__":
+    # build.rs 将二进制输出写入 Cargo 的 OUT_DIR，资源编译器不需要解析源文件路径。
+    import sys
+
+    if sys.argv[1:] != ["--windows-ico"]:
+        raise SystemExit("用法：desktop_icons.py --windows-ico")
+    source = Path(__file__).resolve().parents[1] / "packaging/assets/suileaf.svg"
+    sys.stdout.buffer.write(_ico(_layers(source)))

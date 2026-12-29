@@ -106,7 +106,7 @@ class DesktopPackages(unittest.TestCase):
     def test_icon_composer_source_and_output(self):
         spec = json.loads((desktop.APPLE_ICON / "icon.json").read_text(encoding="utf-8"))
         images = [layer["image-name"] for group in spec["groups"] for layer in group["layers"]]
-        self.assertEqual(images, ["Leaf.svg", "Fold.svg", "Page.svg", "Tide.svg"])
+        self.assertEqual(images, ["Pen.svg", "Nib.svg", "Text.svg"])
         for image in images:
             self.assertTrue((desktop.APPLE_ICON / "Assets" / image).is_file())
 
@@ -156,6 +156,22 @@ class DesktopPackages(unittest.TestCase):
         self.assertIn("--frozen", run.call_args_list[1].args)
         self.assertIn("--frozen", run.call_args_list[2].args)
         self.assertIn("--release", run.call_args_list[2].args)
+        self.assertIsNone(run.call_args_list[2].kwargs["env"])
+
+    @patch("package_desktop.run")
+    def test_windows_build_provides_icon_python_only_to_cargo_build(self, run):
+        package = dict(id="desktop-id", name="suileaf-desktop", version="1.2.3")
+        artifact = dict(reason="compiler-artifact", package_id=package["id"],
+                        target=dict(name="suileaf"), executable=str(self.binary))
+        run.side_effect = [
+            "host: x86_64-pc-windows-msvc\n",
+            json.dumps(dict(packages=[package])),
+            json.dumps(artifact),
+        ]
+        desktop.native_build(debug=True, offline=True)
+        self.assertNotIn("env", run.call_args_list[1].kwargs)
+        env = run.call_args_list[2].kwargs["env"]
+        self.assertEqual(env["SUILEAF_ICON_PYTHON"], desktop.sys.executable)
 
 
 if __name__ == "__main__":

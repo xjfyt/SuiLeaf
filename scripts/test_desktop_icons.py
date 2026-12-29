@@ -1,5 +1,7 @@
 """Container integrity, small-size appearance and shared mobile artwork."""
+import json
 from pathlib import Path
+import plistlib
 import runpy
 import struct
 import sys
@@ -41,8 +43,11 @@ class DesktopIcons(unittest.TestCase):
                 for y in range(16)
                 for start in range(y * 65 + 1, (y + 1) * 65, 4)
             ]
-            for color in ("abdfff", "ffffff", "247bd4"):
-                self.assertIn(bytes.fromhex(color + "ff"), pixels)
+            # The sky gradient, both lines and the pen tip survive Dock/taskbar scaling.
+            for x, y, rgb in [(8, 1, "03b5ff"), (8, 14, "1a50ff"),
+                              (5, 4, "ecf6ff"), (4, 11, "ffffff"), (7, 8, "fafdff")]:
+                self.assertEqual(pixels[y * 16 + x], bytes.fromhex(rgb + "ff"))
+            self.assertGreater(pixels[12 * 16 + 10][0], 180)
             self.assertTrue(any(0 < pixel[-1] < 255 for pixel in pixels))
         return raw
 
@@ -62,8 +67,57 @@ class DesktopIcons(unittest.TestCase):
         vector = ET.parse(app).getroot()
         self.assertEqual((vector.get(ns + "viewportWidth"), vector.get(ns + "viewportHeight")),
                          ("128", "128"))
-        self.assertEqual([(p.get(ns + "fillColor"), p.get(ns + "pathData")) for p in vector],
-                         [(p.get("fill"), p.get("d")) for p in ET.parse(SOURCE).getroot()])
+        source = ET.parse(SOURCE).getroot()
+        gradients = {node.get("id"): tuple(stop.get("stop-color") for stop in node)
+                     for node in source[0]}
+        self.assertEqual(len(vector), len(source) - 1)
+        for path, original in zip(vector, source[1:]):
+            self.assertEqual(path.get(ns + "pathData"), original.get("d"))
+            fill = original.get("fill")
+            if fill.startswith("#"):
+                self.assertEqual(path.get(ns + "fillColor"), fill)
+                continue
+            attr = path[0]
+            self.assertEqual(attr.tag, "{http://schemas.android.com/aapt}attr")
+            self.assertEqual(attr.get("name"), "android:fillColor")
+            first, last = gradients[fill[5:-1]]
+            self.assertEqual(attr[0].attrib, {
+                ns + "type": "linear", ns + "startX": "0", ns + "startY": "0",
+                ns + "endX": "0", ns + "endY": "128", ns + "startColor": first,
+                ns + "endColor": last,
+            })
+
+    def test_apple_layered_glyph_matches_vector(self):
+        root = SOURCE.parent / "SuiLeaf.icon"
+        groups = json.loads((root / "icon.json").read_text(encoding="utf-8"))["groups"]
+        self.assertEqual(len(groups), 3)
+        layers = [group["layers"][0] for group in groups]
+        self.assertTrue(all(layer["glass"] for layer in layers))
+        paths = [ET.parse(root / "Assets" / layer["image-name"]).getroot()[0].get("d")
+                 for layer in layers]
+        _, _, top, bottom, tip, shaft = ET.parse(SOURCE).getroot()
+        self.assertEqual(paths, [shaft.get("d"), tip.get("d"),
+                                 top.get("d") + " " + bottom.get("d")])
+
+    def test_desktop_application_names(self):
+        props = plistlib.loads((ROOT / "packaging/macos/Info.plist").read_bytes())
+        self.assertEqual(props["CFBundleDisplayName"], "SuiLeaf")
+        entry = ROOT / "packaging/linux/io.github.xjfyt.suileaf.desktop"
+        self.assertEqual([line for line in entry.read_text(encoding="utf-8").splitlines()
+                          if line.startswith("Name")], ["Name=SuiLeaf"])
+
+    def test_reject_unknown_and_unsupported_gradients(self):
+        source = SOURCE.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "invalid.svg"
+            for before, after in [('y2="128"', 'y2="64"'), ('#Sky)', '#Missing)'),
+                                  ('id="Sky"', 'id="Lines"'), ('offset="1"', 'offset=".9"'),
+                                  ('#00C1FF', '#00C1FF40')]:
+                with self.subTest(replacement=after):
+                    path.write_text(source.replace(before, after, 1), encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        make_icon(path, path.with_suffix(".ico"))
+                    self.assertFalse(path.with_suffix(".ico").exists())
 
     def test_windows_icon_offsets_and_small_appearance(self):
         with tempfile.TemporaryDirectory() as temp:
