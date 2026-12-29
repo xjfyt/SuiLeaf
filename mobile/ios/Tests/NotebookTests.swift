@@ -119,3 +119,99 @@ final class NotebookTests: XCTestCase {
         XCTAssertTrue(message.contains("冲突 3 项"))
     }
 }
+
+extension NotebookTests {
+    func testHierarchyOpensCurrentDayAndKeepsItsSiblingInOrder() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"day", "rev":"1", "path":"日记", "parentId":"month",
+             "date":"2026-12-29", "title":"散步", "icon":"🌿"],
+            ["kind":"note", "id":"other", "rev":"2", "path":"阅读"],
+            ["kind":"note", "id":"again", "rev":"3", "path":"日记", "parentId":"month",
+             "date":"2026-12-29", "title":"看书"],
+            ["kind":"note", "id":"month", "rev":"4", "path":"日记", "parentId":"year", "title":"12月"],
+            ["kind":"note", "id":"year", "rev":"5", "path":"日记", "title":"2026年"]
+        ]
+        let tree = NotebookTree(NotebookIndex(docs, scope: .recent).notes)
+        let open = tree.rows(currentID: "day", expansion: [:])
+        XCTAssertEqual(open.map(\.id), ["year", "month", "day", "again", "other"])
+        XCTAssertEqual(open.map(\.depth), [0, 1, 2, 2, 0])
+        XCTAssertEqual(open.map(\.expanded), [true, true, false, false, false])
+        XCTAssertEqual(open.first { $0.id == "day" }?.note.icon, "🌿")
+        XCTAssertEqual(tree.rows(currentID: "day", expansion: ["month": false]).map(\.id),
+                       ["year", "month", "other"])
+        XCTAssertEqual(tree.rows(currentID: "other", expansion: [:]).map(\.id), ["year", "other"])
+        let book = NotebookIndex(docs, scope: .tree, path: ["日记"])
+        XCTAssertEqual(NotebookTree(book.notes).rows(currentID: "", expansion: [:]).map(\.depth), [0, 1, 2, 2])
+        let results = NotebookIndex(docs, scope: .tree, path: ["日记"], matches: ["day": "1"])
+        XCTAssertEqual(results.notes.map(\.id), ["day"])
+    }
+
+    func testProjectionNeverHidesOrReparentsChildrenUnderUnavailableParents() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"gone", "deleted":true],
+            ["kind":"note", "id":"locked", "locked":true, "path":"不显示", "icon":"🌱"],
+            ["kind":"note", "id":"conflict", "conflict":true, "parentId":"direct",
+             "path":"不显示", "icon":"🌱", "title":"不显示"],
+            ["kind":"note", "id":"direct", "parentId":"locked"],
+            ["kind":"note", "id":"unknown", "parentId":"missing"],
+            ["kind":"note", "id":"orphan", "parentId":"gone"],
+            ["kind":"note", "id":"uncertain", "parentId":"conflict"],
+            ["kind":"note", "id":"moved", "parentId":"direct", "path":"其他"]
+        ]
+        let index = NotebookIndex(docs, scope: .recent)
+        XCTAssertEqual(index.folders.map(\.name), ["其他"])
+        let rows = NotebookTree(index.notes).rows(currentID: "", expansion: [:])
+        XCTAssertEqual(rows.map(\.id), ["conflict", "direct", "unknown", "orphan", "uncertain", "moved"])
+        XCTAssertTrue(rows.allSatisfy { $0.depth == 0 && !$0.hasChildren })
+        XCTAssertNil(rows.first?.note.icon)
+        XCTAssertEqual(rows.first?.note.title, "版本待核对")
+    }
+
+    func testCycleMembersBecomeRootsAndKeepValidDescendants() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"ok", "parentId":"a"],
+            ["kind":"note", "id":"a", "parentId":"b"],
+            ["kind":"note", "id":"b", "parentId":"a"],
+            ["kind":"note", "id":"loop", "parentId":"loop"]
+        ]
+        let tree = NotebookTree(NotebookIndex(docs, scope: .recent).notes)
+        let rows = tree.rows(currentID: "ok", expansion: [:])
+        XCTAssertEqual(rows.map(\.id), ["a", "ok", "b", "loop"])
+        XCTAssertEqual(rows.map(\.depth), [0, 1, 0, 0])
+        XCTAssertEqual(tree.rows(currentID: "ok", expansion: ["a":false]).map(\.id), ["a", "b", "loop"])
+    }
+
+    func testVirtualLegacyFoldersDoNotSplitUnfiledParentAndChild() {
+        let docs: [Object] = [
+            ["kind":"note", "id":"parent", "date":"2026-12-28"],
+            ["kind":"note", "id":"child", "date":"2026-12-29", "parentId":"parent"]
+        ]
+        let root = NotebookIndex(docs, scope: .tree)
+        XCTAssertTrue(root.folders.isEmpty)
+        XCTAssertFalse(NotebookIndex.contains(["日记"], notes: docs, notebooks: []))
+        let rows = NotebookTree(root.notes).rows(currentID: "child", expansion: [:])
+        XCTAssertEqual(rows.map(\.id), ["parent", "child"])
+        XCTAssertEqual(rows.map(\.depth), [0, 1])
+    }
+
+    func testIconsAcceptOneGraphemeAndRejectImportedSequencesThatExpandIntoText() {
+        XCTAssertEqual(LibraryNote(["icon":"👩🏽‍💻"]).icon, "👩🏽‍💻")
+        XCTAssertEqual(LibraryNote(["icon":"1f469-1f3fd-200d-1f4bb"]).icon, "👩🏽‍💻")
+        XCTAssertNil(LibraryNote(["icon":"1f334-0061"]).icon)
+        XCTAssertNil(LibraryNote(["icon":"1f334--fe0f"]).icon)
+        XCTAssertNil(LibraryNote(["icon":"\n"]).icon)
+    }
+
+    func testDeepChainUsesStableIDsAndDoesNotRecurse() {
+        var docs = [Object]()
+        for index in 0..<2048 {
+            let previous = index == 0 ? "" : String(index - 1)
+            docs.append(["kind":"note", "id":String(index), "parentId":previous, "title":"同名"])
+        }
+        let tree = NotebookTree(NotebookIndex(docs, scope: .recent).notes)
+        let rows = tree.rows(currentID: "2047", expansion: [:])
+        XCTAssertEqual(rows.count, 2048)
+        XCTAssertEqual(rows.last?.depth, 2047)
+        XCTAssertEqual(tree.rows(currentID: "2047", expansion: ["0":false]).map(\.id), ["0"])
+    }
+}

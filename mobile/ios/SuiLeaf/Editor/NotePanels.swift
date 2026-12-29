@@ -20,7 +20,7 @@ struct NoteLockPanel: View {
                 } header: {
                     Label("独立密码", systemImage: "lock").foregroundStyle(Color.pine)
                 } footer: {
-                    Text("下次打开这篇笔记时需要再次输入密码。库恢复码无法恢复独立密码。加锁前已导出的副本及其他设备的旧数据可能仍可读取。")
+                    Text("此密码只保护本篇，子文档需分别加锁。库恢复码无法恢复独立密码。加锁前的导出副本及其他设备上的旧数据可能仍可读取。")
                 }
                 .listRowBackground(Color.surface)
                 Section {
@@ -172,7 +172,14 @@ struct NoteInspector: View {
                 Section("归档") {
                     HStack {
                         Image(systemName: "folder").foregroundStyle(Color.pine)
-                        TextField("笔记本/目录", text: $draft.fields.path)
+                        if !draft.parentID.isEmpty || draft.creatingDiary {
+                            let path = draft.creatingDiary ? "日记" : draft.fields.path
+                            Text(verbatim: path.isEmpty ? "文档根目录" : path)
+                                .lineLimit(2).foregroundStyle(.secondary)
+                                .accessibilityLabel("笔记本，\(path.isEmpty ? "文档根目录" : path)")
+                        } else {
+                            TextField("笔记本/目录", text: $draft.fields.path)
+                        }
                     }
                     HStack {
                         Image(systemName: "tag").foregroundStyle(Color.pine)

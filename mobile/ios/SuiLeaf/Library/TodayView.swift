@@ -57,8 +57,7 @@ struct DayPages: View {
     }
 
     private func newNote() {
-        let folder = NotebookIndex.components(LibraryNote(["date": date])).joined(separator: "/")
-        model.openNote(["date": date, "path": folder])
+        model.openNote(["date": date])
     }
 }
 

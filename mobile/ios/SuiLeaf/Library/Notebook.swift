@@ -12,6 +12,7 @@ struct NotebookView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter: NotebookScope = .recent
     @State private var path: [String] = []
+    @State private var expansion: [String: Bool] = [:]
     @State private var tag = ""
     @State private var text = ""
     @State private var completed: NotebookSearch?
@@ -23,6 +24,9 @@ struct NotebookView: View {
     @State private var importedID: String?
     @State private var creating = false
     @State private var createIssue: String?
+    @State private var choosingIcon: LibraryNote?
+    @State private var iconIssue: String?
+    @State private var changingIcon = false
 
     private var scope: NotebookScope { path.isEmpty ? filter : .tree }
     private var search: NotebookSearch {
@@ -86,6 +90,16 @@ struct NotebookView: View {
             .sheet(isPresented: $importing, onDismiss: openImport) {
                 TableImportSheet { importedID = $0 }
             }
+            .sheet(item: $choosingIcon) { note in
+                NoteIconPicker(current: note.object.string("icon")) { icon in
+                    setIcon(icon, on: note)
+                }.leafAppearance(model.appearance)
+            }
+            .disabled(changingIcon)
+            .alert("图标未更新", isPresented: Binding(get: { iconIssue != nil },
+                                                 set: { if !$0 { iconIssue = nil } })) {
+                Button("知道了") {}
+            } message: { Text(iconIssue ?? "") }
             .alert("无法新建表格", isPresented: Binding(get: { createIssue != nil },
                                                      set: { if !$0 { createIssue = nil } })) {
                 Button("知道了") {}
@@ -98,6 +112,7 @@ struct NotebookView: View {
             .refreshable { await model.refresh() }
         }
         .tint(Color.pine)
+        .interactiveDismissDisabled(changingIcon)
     }
 
     private func openImport() {
@@ -105,6 +120,24 @@ struct NotebookView: View {
         guard let importedID, model.unlocked, !model.locking,
               model.tables.contains(where: { $0.string("id") == importedID }) else { return }
         openedTable = importedID
+    }
+
+    private func setIcon(_ icon: String, on note: LibraryNote) {
+        guard !changingIcon else { return }
+        let epoch = model.sessionEpoch
+        changingIcon = true
+        Task { @MainActor in
+            defer { changingIcon = false }
+            do {
+                guard epoch == model.sessionEpoch else { return }
+                try await model.setDocumentIcon(icon, on: note)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard model.unlocked, !model.locking, epoch == model.sessionEpoch else { return }
+                iconIssue = error.localizedDescription
+            }
+        }
     }
 
     private func createTable() {
@@ -185,7 +218,19 @@ struct NotebookView: View {
         let count = index.notes.count + tables.count
         if count > 0 || showLocked {
             Section {
-                ForEach(index.notes) { note in LibraryNoteRow(note: note) }
+                if filter == .recent && search.text.isEmpty && tag.isEmpty {
+                    let active = model.currentNoteID
+                    let rows = NotebookTree(index.notes).rows(currentID: active, expansion: expansion)
+                    ForEach(rows) { row in
+                        NotebookTreeRow(row: row, selected: row.id == active, chooseIcon: { choosingIcon = row.note }) {
+                            expansion[row.id] = !row.expanded
+                        }
+                        .listRowInsets(EdgeInsets(top: 2, leading: 6, bottom: 2, trailing: 6))
+                    }
+                } else {
+                    // A search or filter must reveal matches even if ancestors are collapsed.
+                    ForEach(index.notes) { note in LibraryNoteRow(note: note) }
+                }
                 ForEach(tables) { table in TableNoteRow(note: table) }
                 if showLocked { LockedTableRows() }
             } header: {

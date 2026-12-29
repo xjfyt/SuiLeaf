@@ -50,10 +50,12 @@ struct NotebookIndex {
     let notes: [LibraryNote]
     let tags: [String]
 
-    static func components(_ note: LibraryNote) -> [String] {
+    static func components(_ note: LibraryNote, hasChildren: Bool = false) -> [String] {
         guard !note.locked else { return [] }
         let parts = note.path.split(separator: "/").map(String.init)
-        guard parts.isEmpty, !note.date.isEmpty else { return parts }
+        // Only legacy stand-alone entries get a virtual calendar path. A dated
+        // child and its parent must remain in the same real notebook.
+        guard parts.isEmpty, !note.date.isEmpty, note.parentID.isEmpty, !hasChildren else { return parts }
         let day = note.date.split(separator: "-")
         guard day.count == 3, day[0].count == 4,
               let month = Int(day[1]), (1...12).contains(month) else { return [] }
@@ -65,12 +67,23 @@ struct NotebookIndex {
         return item.string("path").split(separator: "/").map(String.init)
     }
 
+    private static func unfiledParentIDs(_ notes: [Object]) -> Set<String> {
+        var ids = Set<String>()
+        for note in notes where note.string("kind") == "note" && !note.flag("locked")
+            && !note.flag("deleted") && !note.flag("conflict") && note.string("path").isEmpty {
+            let parent = note.string("parentId")
+            if !parent.isEmpty { ids.insert(parent) }
+        }
+        return ids
+    }
+
     static func contains(_ path: [String], notes: [Object], notebooks: [Object]) -> Bool {
         if path.isEmpty { return true }
         if notebooks.contains(where: { notebookPath($0).starts(with: path) }) { return true }
+        let parents = unfiledParentIDs(notes)
         return notes.contains { item in
             item.string("kind") == "note" && !item.flag("deleted") &&
-                components(LibraryNote(item)).starts(with: path)
+                components(LibraryNote(item), hasChildren: parents.contains(item.string("id"))).starts(with: path)
         }
     }
 
@@ -103,6 +116,7 @@ struct NotebookIndex {
         var visible: [LibraryNote] = []
         var allTags = Set<String>()
         let browsing = tag.isEmpty && matches == nil && (scope == .recent || scope == .tree)
+        let parents: Set<String> = scope == .tree || browsing ? Self.unfiledParentIDs(objects) : []
         if browsing {
             for item in notebooks {
                 let parts = Self.notebookPath(item)
@@ -130,7 +144,7 @@ struct NotebookIndex {
             }
             if scope == .favorites && !note.favorite { continue }
             if scope == .tree || browsing {
-                let parts = Self.components(note)
+                let parts = Self.components(note, hasChildren: parents.contains(note.id))
                 guard parts.starts(with: path) else { continue }
                 if browsing && parts.count > path.count {
                     counts[parts[path.count], default: 0] += 1
@@ -172,5 +186,92 @@ extension NotebookIndex {
         }
         guard !counts.isEmpty else { return nil }
         return "已改名。全库跳过\(counts.joined(separator: "、"))，这些内容保留原路径。"
+    }
+}
+
+/// Build only from the visible snapshot. Missing, protected and cross-book
+/// parents never hide a readable child or determine its displayed path.
+struct NotebookTree {
+    struct Row: Identifiable {
+        let note: LibraryNote
+        let depth: Int
+        let hasChildren: Bool
+        let expanded: Bool
+        var id: String { note.id }
+    }
+
+    private let pages: [String: LibraryNote]
+    private let parent: [String: String]
+    private let roots: [String]
+    private let children: [String: [String]]
+    private let recentChild: String?
+
+    init(_ notes: [LibraryNote]) {
+        var pages: [String: LibraryNote] = [:]
+        var parent: [String: String] = [:]
+        for note in notes where !note.id.isEmpty && !note.locked && !note.object.flag("deleted") {
+            pages[note.id] = note
+        }
+        for note in pages.values where !note.parentID.isEmpty && !note.object.flag("conflict") {
+            guard let owner = pages[note.parentID], !owner.object.flag("conflict"),
+                  owner.path == note.path else { continue }
+            parent[note.id] = owner.id
+        }
+
+        // Iterative walks also handle arbitrarily deep imports. Cut only
+        // edges inside a cycle, leaving healthy descendants attached.
+        var visited = Set<String>()
+        for start in pages.keys where !visited.contains(start) {
+            var chain: [String] = []
+            var cursor = start
+            while visited.insert(cursor).inserted {
+                chain.append(cursor)
+                guard let next = parent[cursor] else { break }
+                cursor = next
+            }
+            if parent[cursor] != nil, let first = chain.firstIndex(of: cursor) {
+                for id in chain[first...] { parent[id] = nil }
+            }
+        }
+
+        // Input is newest first. Place each branch at its most recent edit
+        // rather than burying today's entry under an old year document.
+        var roots: [String] = []
+        var children: [String: [String]] = [:]
+        visited.removeAll(keepingCapacity: true)
+        for note in notes where pages[note.id] != nil {
+            var id = note.id
+            while visited.insert(id).inserted {
+                guard let owner = parent[id] else { roots.append(id); break }
+                children[owner, default: []].append(id)
+                id = owner
+            }
+        }
+        self.pages = pages
+        self.parent = parent
+        self.roots = roots
+        self.children = children
+        recentChild = notes.first { parent[$0.id] != nil }?.id
+    }
+
+    func rows(currentID: String, expansion: [String: Bool]) -> [Row] {
+        var reveal = Set<String>()
+        var cursor = pages[currentID] != nil ? currentID : recentChild
+        while let id = cursor {
+            reveal.insert(id)
+            cursor = parent[id]
+        }
+
+        var rows: [Row] = []
+        var pending = roots.reversed().map { ($0, 0) }
+        while let (id, depth) = pending.popLast(), let note = pages[id] {
+            let nested = children[id] ?? []
+            let expanded = !nested.isEmpty && (expansion[id] ?? reveal.contains(id))
+            rows.append(Row(note: note, depth: depth, hasChildren: !nested.isEmpty, expanded: expanded))
+            if expanded {
+                for child in nested.reversed() { pending.append((child, depth + 1)) }
+            }
+        }
+        return rows
     }
 }

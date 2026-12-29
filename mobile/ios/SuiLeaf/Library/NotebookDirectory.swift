@@ -13,6 +13,10 @@ struct NotebookDirectory: View {
     @State private var notice: String?
     @FocusState private var focused: Bool
 
+    private var canEdit: Bool {
+        model.unlocked && !model.locking && !model.sealedFailure && !model.switching
+    }
+
     private var visibleFolders: [NotebookFolder] {
         if expanded || folders.count <= 3 || original != nil { return folders }
         return Array(folders.prefix(2))
@@ -56,6 +60,7 @@ struct NotebookDirectory: View {
             }
         }
         .listRowBackground(Color.surface)
+        .disabled(!canEdit || saving)
         .onChange(of: path) { _, _ in
             reset()
             expanded = false
@@ -64,8 +69,23 @@ struct NotebookDirectory: View {
     }
 
     private func row(_ folder: NotebookFolder) -> some View {
-        HStack(spacing: 8) {
-            Button { path.append(folder.name) } label: {
+        let target = path + [folder.name]
+        let compose = {
+            guard current(folder, at: target) else { return }
+            model.openNote(["path": target.joined(separator: "/")])
+        }
+        let rename = {
+            guard let identity = folder.identity, current(folder, at: target) else { return }
+            begin(identity)
+        }
+        return HStack(spacing: 4) {
+            Button {
+                // 同路径的多条笔记本记录仍可浏览，写操作要求目标唯一。
+                guard canEdit, !editing, !saving, path + [folder.name] == target,
+                      NotebookIndex.contains(target, notes: model.notes, notebooks: model.notebooks)
+                else { return }
+                path = target
+            } label: {
                 HStack(spacing: 10) {
                     Image(systemName: folder.isNotebook ? "book.closed" : "folder")
                         .foregroundStyle(Color.pine).frame(width: 26)
@@ -76,28 +96,65 @@ struct NotebookDirectory: View {
                         .foregroundStyle(.secondary).accessibilityLabel("\(folder.count) 篇")
                     Image(systemName: "chevron.right").font(.caption.weight(.semibold))
                         .foregroundStyle(.tertiary).accessibilityHidden(true)
-                }.frame(minHeight: 34).contentShape(Rectangle())
+                }.frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            if let identity = folder.identity {
-                Button { begin(identity) } label: {
-                    Image(systemName: "pencil").frame(minWidth: 36, minHeight: 36)
-                        .contentShape(Rectangle())
+            .accessibilityActions {
+                if folder.identity != nil {
+                    Button("重命名笔记本", action: rename)
                 }
-                .accessibilityLabel("重命名笔记本 \(folder.name)")
-                .buttonStyle(.borderless)
+            }
+            .contextMenu {
+                Button("新建笔记", systemImage: "square.and.pencil", action: compose)
+                    .disabled(folder.isNotebook && folder.identity == nil)
+                if folder.identity != nil {
+                    Button("重命名笔记本", systemImage: "pencil", action: rename)
+                }
+            }
+            Button(action: compose) {
+                Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("在\(folder.name)中新建笔记")
+            .disabled(folder.isNotebook && folder.identity == nil)
+        }
+        .swipeActions(allowsFullSwipe: false) {
+            if folder.identity != nil {
+                Button("重命名", systemImage: "pencil", action: rename).tint(Color.pine)
             }
         }
         .privacySensitive()
         .disabled(editing)
     }
 
+    // 长按菜单显示期间，同步可能已替换同名笔记本或撤销读取权限。
+    private func current(_ folder: NotebookFolder, at target: [String]) -> Bool {
+        guard canEdit, !editing, !saving, path + [folder.name] == target else { return false }
+        let matches = model.notebooks.filter { NotebookIndex.notebookPath($0) == target }
+        let exists = NotebookIndex.contains(target, notes: model.notes, notebooks: model.notebooks)
+        let same = folder.isNotebook
+            ? folder.identity != nil && matches.count == 1 && matches.first.flatMap(NotebookIdentity.init) == folder.identity
+            : matches.isEmpty
+        guard exists && same else {
+            notice = "目录有变化，请刷新后重试。"
+            return false
+        }
+        return true
+    }
+
+    @ViewBuilder private var input: some View {
+        if #available(iOS 18, *) {
+            NotebookNameInput(name: $name, original: original?.path.last, focus: $focused)
+        } else {
+            TextField("笔记本名称", text: $name).focused($focused)
+        }
+    }
+
     private var nameField: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
                 Image(systemName: "book.closed").foregroundStyle(Color.pine)
-                TextField("笔记本名称", text: $name)
-                    .focused($focused)
+                input
                     .submitLabel(.done)
                     .onSubmit { save() }
                     .onAppear { focused = true }
@@ -114,7 +171,6 @@ struct NotebookDirectory: View {
                 }
             }
             .buttonStyle(.borderless)
-            .disabled(saving)
             if let failure {
                 Text(failure).font(.footnote).foregroundStyle(.red)
             } else if original != nil {
@@ -126,6 +182,7 @@ struct NotebookDirectory: View {
     }
 
     private func begin(_ source: NotebookIdentity?) {
+        guard canEdit, !editing, !saving else { return }
         original = source
         name = source?.path.last ?? ""
         editing = true
@@ -141,7 +198,7 @@ struct NotebookDirectory: View {
     }
 
     private func save() {
-        guard !saving, model.unlocked, !model.locking, !model.sealedFailure else { return }
+        guard canEdit, editing, !saving else { return }
         if let original, name.trimmingCharacters(in: .whitespacesAndNewlines) == original.path.last {
             reset()
             return
@@ -156,14 +213,12 @@ struct NotebookDirectory: View {
             defer { saving = false }
             do {
                 if source != nil { try await model.flush?() }
-                guard model.unlocked, !model.locking, !model.sealedFailure,
-                      epoch == model.sessionEpoch, path == parent else { return }
+                guard canEdit, editing, epoch == model.sessionEpoch, path == parent else { return }
                 let request = try NotebookIndex.request(draft, parent: parent, source: source,
                                                         notes: model.notes, notebooks: model.notebooks)
                 let saved = try await model.object(request)
                 await model.refresh()
-                guard model.unlocked, !model.locking, !model.sealedFailure,
-                      epoch == model.sessionEpoch, path == parent else { return }
+                guard canEdit, editing, epoch == model.sessionEpoch, path == parent else { return }
                 reset()
                 guard let result = NotebookIdentity(saved),
                       result.path.joined(separator: "/") == request.string(source == nil ? "path" : "newPath"),
@@ -176,10 +231,29 @@ struct NotebookDirectory: View {
             } catch is CancellationError {
                 return
             } catch {
-                guard model.unlocked, epoch == model.sessionEpoch, path == parent else { return }
+                guard canEdit, editing, epoch == model.sessionEpoch, path == parent else { return }
                 failure = error.localizedDescription
                 focused = true
             }
         }
+    }
+}
+
+@available(iOS 18, *)
+private struct NotebookNameInput: View {
+    @Binding var name: String
+    let original: String?
+    let focus: FocusState<Bool>.Binding
+    @State private var selection: TextSelection?
+    @State private var selectedOnce = false
+
+    var body: some View {
+        TextField("笔记本名称", text: $name, selection: $selection)
+            .focused(focus)
+            .onChange(of: focus.wrappedValue, initial: true) { _, active in
+                guard active, !selectedOnce, name == original, !name.isEmpty else { return }
+                selectedOnce = true
+                selection = TextSelection(range: name.startIndex..<name.endIndex)
+            }
     }
 }

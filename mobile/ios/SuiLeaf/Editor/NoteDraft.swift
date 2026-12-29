@@ -5,6 +5,7 @@ struct NoteFields: Equatable {
     var title: String
     var body: String
     var path: String
+    var icon: String
     var tags: String
     var favorite: Bool
 
@@ -12,18 +13,23 @@ struct NoteFields: Equatable {
         title = object.string("title")
         body = object.string("body")
         path = object.string("path")
+        icon = object.string("icon")
         tags = (object["tags"] as? [String] ?? []).joined(separator: "，")
         favorite = object.flag("favorite")
     }
 
     static func tableEmbed(_ id: String) -> String { "\n![[table:\(id)]]\n" }
 
-    func merging(into record: Object) -> Object {
-        let metadata: Set<String> = ["id", "rev", "kind", "locked", "deleted", "conflict", "updatedAt"]
-        var data = record.filter { !metadata.contains($0.key) }
+    func merging(into record: Object, original: Object? = nil) -> Object {
+        let metadata: Set<String> = ["id", "rev", "kind", "locked", "deleted", "conflict", "updatedAt",
+                                     "storedPath", "diaryTree", "parentRev"]
+        var data = (original ?? record).filter { !metadata.contains($0.key) }
         data["title"] = title
         data["body"] = body
-        data["path"] = path
+        // Older imports may have a projected notebook path in the directory snapshot.
+        // Keep the original storage path on edit, without touching sourcePath provenance.
+        if path != record.string("path") || original == nil { data["path"] = path }
+        if icon != record.string("icon") { data["icon"] = icon }
         data["tags"] = tags.components(separatedBy: CharacterSet(charactersIn: ",，"))
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         data["favorite"] = favorite
@@ -55,8 +61,10 @@ final class NoteDraft: ObservableObject {
     private weak var host: SuiModel?
     private var epoch = -1
     private var retired = false
+    private let parentRevision: String?
 
-    init(_ object: Object) {
+    init(_ object: Object, parentRevision: String? = nil) {
+        self.parentRevision = parentRevision
         // 每个页面只在初次建立草稿时判断。保存、插入、恢复和库内刷新都不切换模式。
         preview = NoteTableReference.opensInPreview(object)
         record = object
@@ -67,6 +75,8 @@ final class NoteDraft: ObservableObject {
     var id: String { record.string("id") }
     var rev: String { record.string("rev") }
     var date: String { record.string("date") }
+    var parentID: String { record.string("parentId") }
+    var creatingDiary: Bool { id.isEmpty && parentID.isEmpty && !date.isEmpty && fields.path.isEmpty }
     var needsPassword: Bool { record.flag("locked") && password == nil }
     var dirty: Bool { fields != saved }
 
@@ -141,23 +151,55 @@ final class NoteDraft: ObservableObject {
     }
 
     private func write(copy: Bool) async throws {
-        let snapshot = fields
+        var snapshot = fields
         let currentID = id
         let currentRev = rev
-        var parameters: Object = ["op": "save", "kind": "note", "data": snapshot.merging(into: record)]
-        if !id.isEmpty && !copy {
+        // Imported notes may have a virtual path, a decoded icon and omitted parent
+        // metadata in the library. Never persist that projection over the original.
+        let original: Object?
+        if !currentID.isEmpty, !copy, record["siyuanId"] != nil || record["storedPath"] != nil {
+            original = try await hostForSession().originalForSave(
+                id: currentID, revision: currentRev, password: password
+            )
+            _ = try hostForSession()
+            guard id == currentID, rev == currentRev else { throw CancellationError() }
+        } else {
+            original = nil
+        }
+        var data = snapshot.merging(into: record, original: original)
+        var parameters: Object = ["op": "save", "kind": "note"]
+        if copy {
+            // A failed child creation may no longer be authorized to attach to its parent.
+            data.removeValue(forKey: "parentId")
+        } else if !currentID.isEmpty {
             parameters["id"] = currentID
             parameters["rev"] = currentRev
+        } else if !parentID.isEmpty {
+            guard let parentRevision, !parentRevision.isEmpty else {
+                throw EditorFailure("请重新选择上级文档。")
+            }
+            parameters["parentRev"] = parentRevision
+            data.removeValue(forKey: "path")
+        } else if creatingDiary {
+            parameters["diaryTree"] = true
+            data.removeValue(forKey: "path")
         }
+        parameters["data"] = data
         if let password { parameters["password"] = password }
-        let updated = try await hostForSession().object(parameters)
+        var updated = try await hostForSession().object(parameters)
         _ = try hostForSession()
         guard id == currentID, rev == currentRev, updated.string("kind") == "note",
               !updated.string("id").isEmpty, !updated.string("rev").isEmpty,
               copy || currentID.isEmpty || updated.string("id") == currentID
         else { throw EditorFailure("保存结果与当前笔记不一致，请保留草稿。") }
+        if original != nil && snapshot.path == record.string("path") {
+            for key in ["path", "storedPath", "sourcePath", "parentId"] { updated[key] = record[key] }
+        }
+        let previousPath = snapshot.path
+        if let path = updated["path"] as? String { snapshot.path = path }
         record = updated
         saved = snapshot
+        if snapshot.path != previousPath && fields.path == previousPath { fields.path = snapshot.path }
         lastSaveError = nil
     }
 

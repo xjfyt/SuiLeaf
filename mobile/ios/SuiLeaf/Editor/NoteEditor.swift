@@ -4,7 +4,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct NoteEditor: View {
     private enum Panel: Identifiable {
-        case details, privacy, ledger, links, tables, calendar
+        case details, privacy, ledger, links, tables, calendar, icon
         case table(String), attachment(Object), history([Object])
         var id: String {
             switch self {
@@ -14,6 +14,7 @@ struct NoteEditor: View {
             case .links: "links"
             case .tables: "tables"
             case .calendar: "calendar"
+            case .icon: "icon"
             case .table(let id): "table/" + id
             case .attachment(let asset): "asset/" + asset.string("id")
             case .history: "history"
@@ -33,9 +34,11 @@ struct NoteEditor: View {
     @State private var deleting = false
     @State private var offerCopy = false
     @State private var explainTableProtection = false
+    @FocusState private var naming: Bool
+    @State private var startedNaming = false
 
-    init(note: Object) {
-        _draft = StateObject(wrappedValue: NoteDraft(note))
+    init(note: Object, parentRevision: String? = nil) {
+        _draft = StateObject(wrappedValue: NoteDraft(note, parentRevision: parentRevision))
     }
 
     var body: some View {
@@ -95,6 +98,8 @@ struct NoteEditor: View {
             .confirmationDialog("保留原笔记，将编辑内容保存为一篇新笔记？",
                                 isPresented: $offerCopy, titleVisibility: .visible) {
                 Button("保存副本") { perform { try await draft.copyAfterFailure() } }
+            } message: {
+                if !draft.parentID.isEmpty { Text("副本保存在笔记本中，不挂到原来的上级文档。") }
             }
         }
         .tint(.pine)
@@ -112,6 +117,16 @@ struct NoteEditor: View {
             if !model.unlocked || model.presented?.id != pageID { clearSession() }
         }
         .onChange(of: model.sessionEpoch) { clearSession() }
+        .task(id: model.showLibrary) {
+            // Only an explicit new-page action starts naming. Launch and unlocking stay quiet.
+            guard !startedNaming, !model.showLibrary, let page = model.presented,
+                  page.note.string("id").isEmpty, draft.id.isEmpty, draft.date.isEmpty else { return }
+            await Task.yield()
+            guard !Task.isCancelled, model.presented?.id == page.id, model.unlocked,
+                  !model.locking, !model.sealedFailure, !tools.hasFocus else { return }
+            startedNaming = true
+            naming = true
+        }
         .onChange(of: model.showLibrary) { wasOpen, isOpen in
             guard wasOpen, !isOpen else { return }
             defer { libraryGeneration = nil }
@@ -211,25 +226,53 @@ struct NoteEditor: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: true, vertical: true)
             }
-            if draft.preview {
-                if !draft.fields.title.isEmpty {
-                    Text(verbatim: draft.fields.title)
-                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                }
-            } else {
-                TextField(draft.date.isEmpty ? "未命名" : "日记标题", text: $draft.fields.title)
-                    .font(.title.bold())
-                    .autocorrectionDisabled()
-                    .submitLabel(.next)
-                    .onSubmit { tools.input?.becomeFirstResponder() }
-            }
+            titleRow
         }
         .padding(.horizontal, 24)
         .padding(.top, 14)
         .padding(.bottom, 6)
     }
 
+    @ViewBuilder private var titleRow: some View {
+        let icon = LibraryNote(["icon":draft.fields.icon]).icon
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let icon {
+                Button { panel = .icon } label: {
+                    Text(verbatim: icon).font(.title).frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更换图标，\(icon)")
+                .disabled(tools.composing)
+            }
+            if draft.preview {
+                if !draft.fields.title.isEmpty {
+                    Text(verbatim: draft.fields.title)
+                        .font(.title.bold()).accessibilityAddTraits(.isHeader)
+                }
+            } else {
+                TextField(draft.date.isEmpty ? "未命名文档" : "日记标题", text: $draft.fields.title)
+                    .font(.title.bold())
+                    .focused($naming)
+                    .autocorrectionDisabled()
+                    .submitLabel(.next)
+                    .onSubmit {
+                        naming = false
+                        tools.input?.becomeFirstResponder()
+                    }
+            }
+        }
+    }
+
+    private var parentNote: LibraryNote? {
+        guard !draft.parentID.isEmpty, draft.parentID != draft.id,
+              let note = model.notes.first(where: { $0.string("id") == draft.parentID }),
+              !note.flag("locked"), !note.flag("deleted"), !note.flag("conflict") else { return nil }
+        return LibraryNote(note)
+    }
+
     private var location: String {
+        if draft.date.isEmpty, let parentNote { return parentNote.title }
         if draft.date.isEmpty { return draft.fields.path.isEmpty ? "笔记" : draft.fields.path }
         let parts = draft.date.split(separator: "-")
         guard parts.count == 3, let month = Int(parts[1]), let day = Int(parts[2]) else { return draft.date }
@@ -313,6 +356,7 @@ struct NoteEditor: View {
                     try await draft.flush()
                     _ = try draft.hostForSession()
                     libraryGeneration = model.generation
+                    model.currentNoteID = draft.id
                     model.showLibrary = true
                 }
             } label: {
@@ -348,6 +392,15 @@ struct NoteEditor: View {
             if !draft.preview {
                 Menu { componentActions } label: { Label("插入", systemImage: "plus.circle") }
             }
+            if draft.password == nil && !draft.record.flag("conflict") {
+                Button(action: newChild) { Label("新建子文档", systemImage: "doc.badge.plus") }
+                    .disabled(draft.id.isEmpty && !draft.dirty)
+            }
+            if let parentNote {
+                Button { model.openNote(parentNote.object) } label: {
+                    Label("打开上级文档", systemImage: "arrow.turn.up.left")
+                }
+            }
             Section {
                 Button(action: openToday) { Label("今日日记", systemImage: "calendar.badge.plus") }
                 Button { openCatalog(.calendar) } label: { Label("日历", systemImage: "calendar") }
@@ -356,6 +409,9 @@ struct NoteEditor: View {
             }
             Section {
                 Button { panel = .details } label: { Label("笔记信息", systemImage: "info.circle") }
+                Button { panel = .icon } label: {
+                    Label(draft.fields.icon.isEmpty ? "添加图标" : "更换图标", systemImage: "face.smiling")
+                }
                 Button { draft.fields.favorite.toggle() } label: {
                     Label(draft.fields.favorite ? "取消收藏" : "收藏", systemImage: "star")
                 }
@@ -423,9 +479,22 @@ struct NoteEditor: View {
             await model.refresh()
             _ = try draft.hostForSession()
             let date = TableData.day()
-            let existing = DiaryIndex(model.notes).entries[date]?.first?.object
-            let folder = NotebookIndex.components(LibraryNote(["date": date])).joined(separator: "/")
-            model.openNote(existing ?? ["date": date, "path": folder])
+            let result = try await model.object(["op":"today", "date":date])
+            _ = try draft.hostForSession()
+            let existing = DiaryIndex(result.items("entries")).entries[date]?.max {
+                $0.object.string("updatedAt") < $1.object.string("updatedAt")
+            }
+            model.openNote(existing?.object ?? ["date":date])
+        }
+    }
+
+    private func newChild() {
+        perform {
+            try await draft.flush()
+            await model.refresh()
+            _ = try draft.hostForSession()
+            guard !draft.id.isEmpty, draft.password == nil else { return }
+            model.createChild(of: draft.record)
         }
     }
 
@@ -454,6 +523,12 @@ struct NoteEditor: View {
 
     @ViewBuilder private func content(for item: Panel) -> some View {
         switch item {
+        case .icon:
+            NoteIconPicker(current: draft.fields.icon) { icon in
+                guard model.presented?.id == pageID, !model.locking, !model.sealedFailure,
+                      (try? draft.hostForSession()) != nil, !draft.needsPassword else { return }
+                draft.fields.icon = icon
+            }
         case .details: NoteInspector(draft: draft)
                 .presentationDetents([.medium, .large]).presentationDragIndicator(.visible)
         case .privacy: NoteLockPanel(draft: draft)

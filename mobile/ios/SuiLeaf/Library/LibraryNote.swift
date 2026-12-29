@@ -5,7 +5,7 @@ struct LibraryNote: Identifiable {
     let object: Object
 
     init(_ source: Object) {
-        if source.flag("locked") || source.flag("deleted") {
+        if source.flag("locked") || source.flag("deleted") || source.flag("conflict") {
             let allowed = ["id", "rev", "kind", "locked", "deleted", "conflict"]
             object = source.filter { allowed.contains($0.key) }
         } else {
@@ -16,12 +16,14 @@ struct LibraryNote: Identifiable {
     var id: String { object.string("id") }
     var date: String { object.string("date") }
     var path: String { object.string("path") }
+    var parentID: String { object.string("parentId") }
     var tags: [String] { object["tags"] as? [String] ?? [] }
     var locked: Bool { object.flag("locked") }
     var favorite: Bool { object.flag("favorite") }
 
     var title: String {
         if locked { return "独立加锁的笔记" }
+        if object.flag("conflict") { return "版本待核对" }
         let text = object.string("title").trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? (date.isEmpty ? "未命名笔记" : date) : text
     }
@@ -49,12 +51,17 @@ struct LibraryNote: Identifiable {
     var icon: String? {
         let raw = object.string("icon")
         if raw.isEmpty || raw.utf8.count > 48 { return nil }
-        if raw.count == 1 { return raw }
-        let codes = raw.split(separator: "-")
+        if raw.count == 1 {
+            guard let first = raw.unicodeScalars.first, !CharacterSet.controlCharacters.contains(first),
+                  !CharacterSet.whitespacesAndNewlines.contains(first) else { return nil }
+            return raw
+        }
+        let codes = raw.split(separator: "-", omittingEmptySubsequences: false)
         let scalars = codes.compactMap { UInt32($0, radix: 16).flatMap(UnicodeScalar.init) }
         guard scalars.count == codes.count, let first = scalars.first,
               first.properties.isEmoji else { return nil }
-        return String(String.UnicodeScalarView(scalars))
+        let decoded = String(String.UnicodeScalarView(scalars))
+        return decoded.count == 1 ? decoded : nil
     }
 }
 
@@ -112,5 +119,101 @@ struct LibraryNoteRow: View {
             .padding(.vertical, 6).contentShape(Rectangle())
         }
         .buttonStyle(.plain).privacySensitive()
+    }
+}
+
+/// Disclosure, opening the page and creating a child are separate actions.
+/// A collapsed page remains directly editable.
+struct NotebookTreeRow: View {
+    @EnvironmentObject private var model: SuiModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let row: NotebookTree.Row
+    let selected: Bool
+    let chooseIcon: () -> Void
+    let toggle: () -> Void
+    private var note: LibraryNote { row.note }
+    private var indent: CGFloat { CGFloat(min(row.depth, 5)) * (typeSize.isAccessibilitySize ? 8 : 14) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            if row.hasChildren {
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { toggle() }
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .rotationEffect(.degrees(row.expanded ? 90 : 0))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 38, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel((row.expanded ? "收起" : "展开") + note.title)
+            } else {
+                Color.clear.frame(width: 38, height: 1).accessibilityHidden(true)
+            }
+
+            Button(action: chooseIcon) {
+                symbol.frame(width: 40, height: 44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("设置\(note.title)的图标")
+            .disabled(note.object.flag("conflict"))
+
+            Button { model.openNote(note.object) } label: {
+                HStack(spacing: 8) {
+                    Text(verbatim: displayTitle)
+                        .font(.body.weight(selected ? .semibold : .regular))
+                        .foregroundStyle(selected ? Color.pine : Color.ink)
+                        .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
+                    if note.favorite {
+                        Image(systemName: "star.fill").font(.caption)
+                            .foregroundStyle(.orange).accessibilityLabel("收藏")
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .disabled(note.object.flag("conflict"))
+            .accessibilityValue("第 \(row.depth + 1) 级")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+
+            if !note.object.flag("conflict") && !note.locked && !note.object.string("rev").isEmpty {
+                Button { model.createChild(of: note.object) } label: {
+                    Image(systemName: "plus").font(.body.weight(.medium))
+                        .foregroundStyle(Color.pine)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("在\(note.title)下新建子文档")
+            }
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, indent)
+        .background(Color.pine.opacity(selected ? 0.10 : 0), in: RoundedRectangle(cornerRadius: 14))
+        .privacySensitive()
+    }
+
+    private var displayTitle: String {
+        if note.date.isEmpty && note.object.string("title").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let summary = note.preview
+            if !summary.isEmpty { return summary }
+        }
+        return note.title
+    }
+
+    private var symbol: some View {
+        Group {
+            if let icon = note.icon {
+                Text(verbatim: icon)
+            } else if note.object.flag("conflict") {
+                Image(systemName: "exclamationmark.triangle")
+            } else {
+                Image(systemName: note.date.isEmpty ? "doc.text" : "book.closed")
+            }
+        }
+        .font(.body.weight(.medium))
+        .foregroundStyle(Color.pine)
+        .frame(minWidth: 22)
+        .accessibilityHidden(true)
     }
 }

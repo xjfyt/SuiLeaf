@@ -27,7 +27,7 @@
 		};
 		8FD900000000000000000002 = {
 			isa = PBXGroup;
-			children = (8FD900000000000000000007, 8FD900000000000000000008, 8FD900000000000000000009, 8FD90000000000000000000A, 8FD90000000000000000000B, 8FD900000000000000000040, 8FD900000000000000000041, 8FD900000000000000000003);
+			children = (8FD900000000000000000007, 8FD900000000000000000008, 8FD900000000000000000009, 8FD90000000000000000000A, 8FD90000000000000000000B, 8FD900000000000000000040, 8FD900000000000000000041, 8FD900000000000000000043, 8FD900000000000000000003);
 			sourceTree = "<group>";
 		};
 		8FD900000000000000000003 = {
@@ -68,6 +68,8 @@
 		8FD900000000000000000040 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>";};
 		8FD900000000000000000041 = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = SuiLeaf.icon; path = "../../packaging/assets/SuiLeaf.icon"; sourceTree = "<group>";};
 		8FD900000000000000000042 = {isa = PBXBuildFile; fileRef = 8FD900000000000000000041;};
+		8FD900000000000000000043 = {isa = PBXFileReference; lastKnownFileType = text; name = emoji.tsv; path = "../../assets/emoji.tsv"; sourceTree = "<group>";};
+		8FD900000000000000000044 = {isa = PBXBuildFile; fileRef = 8FD900000000000000000043;};
 		8FD90000000000000000000C = {isa = PBXFileReference; explicitFileType = wrapper.application; path = SuiLeaf.app; sourceTree = BUILT_PRODUCTS_DIR;};
 		8FD90000000000000000000D = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; path = SuiLeafTests.xctest; sourceTree = BUILT_PRODUCTS_DIR;};
 		8FD900000000000000000010 = {
@@ -84,7 +86,7 @@
 		};
 		8FD900000000000000000011 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
 		8FD900000000000000000012 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
-		8FD900000000000000000013 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (8FD900000000000000000042); runOnlyForDeploymentPostprocessing = 0;};
+		8FD900000000000000000013 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (8FD900000000000000000042, 8FD900000000000000000044); runOnlyForDeploymentPostprocessing = 0;};
 		8FD900000000000000000014 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
 		8FD900000000000000000015 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
 		8FD900000000000000000016 = {isa = PBXTargetDependency; target = 8FD900000000000000000005; targetProxy = 8FD900000000000000000017;};

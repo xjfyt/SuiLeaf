@@ -55,6 +55,8 @@ final class NoteStorageTests: XCTestCase {
         let writes = await transport.writes
         XCTAssertEqual(writes.count, 2)
         XCTAssertNil(writes.first?["rev"])
+        XCTAssertEqual(writes.first?.flag("diaryTree"), true)
+        XCTAssertNil(writes.last?["diaryTree"])
         XCTAssertEqual(writes.last?.string("rev"), "revision_1")
         let payload = try XCTUnwrap(writes.last?["data"] as? Object)
         XCTAssertEqual(payload.string("date"), "2026-03-02")
@@ -64,6 +66,70 @@ final class NoteStorageTests: XCTestCase {
         XCTAssertFalse(draft.dirty)
         draft.clear()
         XCTAssertEqual(draft.fields.body, "")
+    }
+
+    @MainActor
+    func testChildRevisionDoesNotLeakIntoDataOrLaterSaves() async throws {
+        let transport = NoteTransport()
+        let model = SuiModel(bridge: transport)
+        await model.didUnlock()
+        let page = NoteDraft(["parentId":"P", "path":"行程"], parentRevision: "r2")
+        page.attach(model)
+        try await page.flush()
+        let initial = await transport.writes
+        XCTAssertTrue(initial.isEmpty)
+        page.fields.title = "山路"
+        page.fields.icon = "⛰️"
+        try await page.flush()
+        page.fields.icon = ""
+        try await page.flush()
+        let writes = await transport.writes
+        XCTAssertEqual(writes.count, 2)
+        XCTAssertEqual(writes[0].string("parentRev"), "r2")
+        XCTAssertNil(writes[1]["parentRev"])
+        let first = try XCTUnwrap(writes[0]["data"] as? Object)
+        let last = try XCTUnwrap(writes[1]["data"] as? Object)
+        XCTAssertNil(first["parentRev"])
+        XCTAssertNil(first["path"])
+        XCTAssertEqual(first.string("parentId"), "P")
+        XCTAssertEqual(first.string("icon"), "⛰️")
+        XCTAssertEqual(last.string("parentId"), "P")
+        XCTAssertEqual(last["icon"] as? String, "")
+    }
+
+    @MainActor
+    func testDetachedCopyKeepsTextAfterParentChange() async throws {
+        let transport = NoteTransport()
+        let model = SuiModel(bridge: transport)
+        await model.didUnlock()
+        let page = NoteDraft(["parentId":"p", "path":"行程"], parentRevision: "r2")
+        page.attach(model)
+        await transport.failNext()
+        page.fields.body = "仍有草稿"
+        do { try await page.flush(); XCTFail("过期操作应失败") } catch {}
+        XCTAssertTrue(page.dirty)
+        try await page.copyAfterFailure()
+        let writes = await transport.writes
+        let copy = try XCTUnwrap(writes.last)
+        let data = try XCTUnwrap(copy["data"] as? Object)
+        XCTAssertNil(copy["parentRev"])
+        XCTAssertNil(data["parentId"])
+        XCTAssertEqual(data.string("body"), "仍有草稿")
+        XCTAssertEqual(data.string("path"), "行程")
+    }
+
+    func testEditingAnImportedChildPreservesOriginalPath() {
+        let source: Object = ["id":"i","path":"行程","storedPath":"行程/夏天",
+                              "sourcePath":"行程/夏天","parentId":"p","icon":"🌿"]
+        let original: Object = ["id":"i","path":"行程/夏天","parentId":"p","icon":"1f33f"]
+        var fields = NoteFields(source)
+        fields.title = "云朵"
+        let data = fields.merging(into: source, original: original)
+        XCTAssertEqual(data.string("path"), "行程/夏天")
+        XCTAssertNil(data["sourcePath"])
+        XCTAssertEqual(data.string("icon"), "1f33f")
+        XCTAssertNil(data["storedPath"])
+        XCTAssertEqual(data.string("parentId"), "p")
     }
 
     @MainActor
