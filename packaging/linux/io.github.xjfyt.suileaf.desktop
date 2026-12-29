@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=SuiLeaf
+Name[zh_CN]=岁笺
+GenericName=Private journal
+GenericName[zh_CN]=私密日记
+Comment=Write Markdown notes and record expenses offline
+Comment[zh_CN]=离线写日记、整理笔记和记录收支
+Exec=suileaf
+TryExec=suileaf
+Icon=io.github.xjfyt.suileaf
+Terminal=false
+Categories=Office;Utility;
+Keywords=Diary;Notes;Markdown;
+Keywords[zh_CN]=日记;笔记;Markdown;记账;

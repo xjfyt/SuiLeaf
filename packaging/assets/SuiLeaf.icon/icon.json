@@ -1,0 +1,89 @@
+{
+  "fill": {
+    "linear-gradient": [
+      "display-p3:0.65500,0.86400,1.00000,1.00000",
+      "display-p3:0.13500,0.45900,0.86800,1.00000"
+    ]
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "Leaf.svg",
+          "name": "Leaf",
+          "glass": true
+        }
+      ],
+      "name": "Blue ink",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.38
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.075
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Fold.svg",
+          "name": "Fold",
+          "glass": true
+        }
+      ],
+      "name": "Turn",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.53
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.27
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Page.svg",
+          "name": "Page",
+          "glass": true
+        }
+      ],
+      "name": "Pearl",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.94
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.17
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Tide.svg",
+          "name": "Tide",
+          "glass": true
+        }
+      ],
+      "name": "Sky glass",
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "specular": true,
+      "translucency": {
+        "enabled": true,
+        "value": 0.26
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

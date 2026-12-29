@@ -1,0 +1,10 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="water" x1="974" y1="286" x2="417" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C5EEFF"/>
+      <stop offset=".69" stop-color="#87C6FF"/>
+      <stop offset="1" stop-color="#68AEF5"/>
+    </linearGradient>
+  </defs>
+  <path fill="url(#water)" d="M-12 667 C267 454 597 746 1036 216 V1036 H-12Z"/>
+</svg>
