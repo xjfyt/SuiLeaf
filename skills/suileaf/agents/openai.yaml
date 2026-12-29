@@ -1,0 +1,4 @@
+interface:
+  display_name: "SuiLeaf"
+  short_description: "预览思源和 Markdown 迁移，按核准的方案导入或整理本地笔记"
+  default_prompt: "用 $suileaf 预览将指定思源副本迁入我的 SuiLeaf 笔记库，汇总跳过项和风险，先不要写入。"
