@@ -52,8 +52,8 @@ impl Device {
             }
             Some(
                 "status" | "tick" | "lock" | "unlock" | "openLocal" | "allowLocal"
-                | "requirePassword" | "configure" | "clearSync" | "sync" | "bootstrap"
-                | "restoreBackup",
+                | "requirePassword" | "configure" | "setAutoSync" | "clearSync" | "sync"
+                | "bootstrap" | "restoreBackup",
             ) => service.call(request)?,
             _ => return service.call(request),
         };

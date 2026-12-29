@@ -12,6 +12,8 @@ const PASSWORD: &str = "s3.password";
 #[derive(Default)]
 pub(super) struct Cloud {
     restore: bool,
+    vault_id: Option<String>,
+    editing: bool,
     saved: Option<Value>,
     auto: bool,
     path_style: bool,
@@ -42,11 +44,6 @@ fn last_check(status: &Value) -> String {
 fn overview(status: &Value) -> (String, String, Color) {
     let waiting = status["pending"].as_u64().unwrap_or(0);
     let conflicts = status["conflicts"].as_u64().unwrap_or(0);
-    let mode = if status["autoSync"] == true {
-        "自动同步"
-    } else {
-        "手动同步"
-    };
     if status["configured"] != true {
         return (
             "仅在本机保存".into(),
@@ -68,12 +65,26 @@ fn overview(status: &Value) -> (String, String, Color) {
             theme::red(),
         );
     }
-    let detail = format!(
-        "{}　待上传 {waiting} 项　待解决 {conflicts} 项",
+    let title = if conflicts > 0 {
+        format!("{conflicts} 项冲突待核对")
+    } else if waiting > 0 {
+        format!("{waiting} 项改动待上传")
+    } else if status["lastSync"].is_string() {
+        "云端已确认".into()
+    } else {
+        "等待首次同步".into()
+    };
+    let detail = if conflicts > 0 && waiting > 0 {
+        format!("待上传 {waiting} 项　{}", last_check(status))
+    } else if status["lastSync"].is_string() {
         last_check(status)
-    );
+    } else if status["autoSync"] == true {
+        "已保存连接，前台将自动核对云端版本。".into()
+    } else {
+        "已保存连接，点击「立即同步」开始核对。".into()
+    };
     (
-        mode.into(),
+        title,
         detail,
         if conflicts > 0 {
             theme::gold()
@@ -85,7 +96,21 @@ fn overview(status: &Value) -> (String, String, Color) {
 
 impl Cloud {
     pub(super) fn disconnecting(&self) -> bool {
-        self.forgetting
+        self.forgetting || self.editing
+    }
+
+    fn active_profile(&self, ctx: &Ctx) -> bool {
+        self.saved
+            .as_ref()
+            .and_then(|config| config["syncRevision"].as_str())
+            == ctx.status["syncRevision"].as_str()
+    }
+
+    fn scoped(&self, op: &str) -> Value {
+        json!({
+            "op": op, "vaultId": self.vault_id,
+            "syncRevision": self.saved.as_ref().and_then(|cfg| cfg["syncRevision"].as_str())
+        })
     }
 
     fn needs_password(&self, ctx: &Ctx) -> bool {
@@ -95,6 +120,7 @@ impl Cloud {
     fn reset(&mut self, ctx: &mut Ctx, restore: bool) -> Result<()> {
         *self = Self {
             restore,
+            vault_id: ctx.status["vaultId"].as_str().map(str::to_owned),
             path_style: true,
             ..Default::default()
         };
@@ -104,8 +130,8 @@ impl Cloud {
         }
         if !restore && ctx.status["configured"] == true {
             let config = ctx.call(json!({"op":"syncConfig"}))?;
-            for key in KEYS {
-                ctx.set(key, config[key].as_str().unwrap_or(""));
+            if config["syncRevision"] != ctx.status["syncRevision"] {
+                bail!("同步设置已变化，请重新打开设备同步");
             }
             self.path_style = config["pathStyle"].as_bool().unwrap_or(true);
             self.auto = config["autoSync"] == true;
@@ -146,6 +172,10 @@ impl Cloud {
         if self.restore && ctx.status["exists"] == true {
             bail!("当前设备已有笔记库，请返回登录");
         }
+        if op == "bootstrap" && ctx.field(PASSWORD).is_empty() {
+            ctx.focus(PASSWORD);
+            bail!("请输入原笔记库主密码");
+        }
         let mut config = self.destination(ctx);
         for key in KEYS {
             if config[key] == "" {
@@ -158,7 +188,7 @@ impl Cloud {
             bail!("服务端点必须使用 HTTPS");
         }
 
-        // 只允许在保留同一目标的情况下切换自动同步开关。
+        // 编辑连接时，只有同一目标可以沿用本机凭据。
         if op != "configure" || !self.reuse(ctx) {
             if ctx.field(ACCESS).trim().is_empty() || ctx.field(SECRET).is_empty() {
                 ctx.focus(if ctx.field(ACCESS).trim().is_empty() {
@@ -174,13 +204,13 @@ impl Cloud {
             config["accessKey"] = ctx.field(ACCESS).trim().into();
             config["secretKey"] = ctx.field(SECRET).into();
         }
-        let mut request = json!({"op": op});
+        let mut request = if op == "configure" {
+            self.scoped(op)
+        } else {
+            json!({"op": op})
+        };
         request["config"] = config;
         if op == "bootstrap" {
-            if ctx.field(PASSWORD).is_empty() {
-                ctx.focus(PASSWORD);
-                bail!("请输入原笔记库主密码");
-            }
             request["password"] = ctx.field(PASSWORD).into();
             ctx.set(PASSWORD, "");
         }
@@ -209,28 +239,81 @@ impl Cloud {
                 ctx.status = status;
                 ctx.go(Route::Today);
             }
-            "configure" | "clearSync" if !self.restore => {
-                ctx.status = reply?;
+            "configure" | "clearSync" | "setAutoSync" if !self.restore => {
+                let status = reply?;
+                // Shell 在分发前已读取当前库。迟到的回执不能覆盖较新的开关。
+                if status["unlocked"] != true
+                    || status["vaultId"] != ctx.status["vaultId"]
+                    || status["syncRevision"] != ctx.status["syncRevision"]
+                {
+                    ctx.clear_fields();
+                    *self = Self::default();
+                    bail!("同步设置已变化，请重新打开设备同步");
+                }
                 self.reset(ctx, false)?;
-                ctx.toast(if op == "configure" {
-                    "同步设置已保存"
-                } else {
-                    "本机已断开同步"
+                ctx.toast(match op {
+                    "configure" => "同步设置已保存",
+                    "clearSync" => "本机已断开同步",
+                    _ if self.auto => "已开启自动同步",
+                    _ => "已切换为手动同步",
                 });
             }
             "sync" if !self.restore => {
-                ctx.status = reply?;
+                // 状态已由会话统一读取。不要用较早的启动回执覆盖完成状态。
+                reply?;
             }
             _ => bail!("同步请求已失效，请重新打开设置"),
         }
         Ok(())
     }
 
+    fn connected_action(&mut self, ctx: &mut Ctx, id: &str) -> Result<()> {
+        if self.forgetting {
+            match id {
+                "s3.cancel" => self.forgetting = false,
+                "s3.confirm" => {
+                    self.forgetting = false;
+                    ctx.start("clearSync", self.scoped("clearSync"))?;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+        if ctx.status["syncing"] == true {
+            bail!("请等待本次同步结束");
+        }
+        match id {
+            "s3.auto" => {
+                let mut request = self.scoped("setAutoSync");
+                request["autoSync"] = json!(!self.auto);
+                // 以核心返回的已保存状态为准，失败时保持原开关位置。
+                ctx.start("setAutoSync", request)?;
+            }
+            "s3.now" => ctx.start("sync", json!({"op":"sync"}))?,
+            "s3.edit" => {
+                if let Some(config) = &self.saved {
+                    ctx.clear_fields();
+                    for key in KEYS {
+                        ctx.set(key, config[key].as_str().unwrap_or(""));
+                    }
+                    self.editing = true;
+                }
+            }
+            "s3.forget" => self.forgetting = true,
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn action(&mut self, ctx: &mut Ctx, id: &str) -> Result<()> {
+        if self.saved.is_some() && !self.editing {
+            return self.connected_action(ctx, id);
+        }
         match id {
             "s3.style" => {
                 self.path_style = !self.path_style;
                 self.forget_secrets(ctx);
+                self.recheck_target(ctx);
             }
             "s3.auto" => self.auto = !self.auto,
             "s3.verify" if !self.restore => {
@@ -239,22 +322,18 @@ impl Cloud {
             }
             "s3.save" if !self.restore => self.request(ctx, "configure")?,
             "s3.connect" if self.restore => self.request(ctx, "bootstrap")?,
-            "s3.now" if !self.restore && self.saved.is_some() => {
-                if !self.reuse(ctx) || ctx.status["autoSync"] != self.auto {
-                    bail!("请先保存或重置尚未应用的配置");
-                }
-                ctx.start("sync", json!({"op":"sync"}))?;
-            }
             "s3.reset" => self.reset(ctx, self.restore)?,
-            "s3.forget" if !self.restore && self.saved.is_some() => self.forgetting = true,
-            "s3.cancel" => self.forgetting = false,
-            "s3.confirm" if !self.restore && self.forgetting => {
-                self.forgetting = false;
-                ctx.start("clearSync", json!({"op":"clearSync"}))?;
-            }
             _ => {}
         }
         Ok(())
+    }
+
+    fn recheck_target(&mut self, ctx: &Ctx) {
+        if let Some(saved) = &self.saved {
+            // 新目标需要重新同意自动上传，返回原目标时保留原先的选择。
+            self.auto =
+                same_destination(saved, &self.destination(ctx)) && saved["autoSync"] == true;
+        }
     }
 }
 
@@ -274,16 +353,34 @@ impl Panel for Cloud {
             }
             return Ok(());
         }
+        let completed_change = matches!(&input, Input::Done(op, Ok(_))
+            if matches!(op.as_str(), "configure" | "clearSync" | "setAutoSync"));
+        if !self.restore
+            && ((self.vault_id.is_some() && ctx.status["unlocked"] != true)
+                || self.vault_id.as_deref() != ctx.status["vaultId"].as_str()
+                || (!completed_change && !self.active_profile(ctx)))
+        {
+            ctx.clear_fields();
+            *self = Self::default();
+            if matches!(input, Input::Tick) {
+                return Ok(());
+            }
+            bail!("笔记库或同步配置已变化，请重新打开设备同步");
+        }
         match input {
             Input::Action(id) => self.action(ctx, &id)?,
             Input::Done(op, reply) => self.completed(ctx, &op, reply)?,
             Input::Key(winit::keyboard::Key::Named(winit::keyboard::NamedKey::Escape), _) => {
+                if self.editing {
+                    self.reset(ctx, false)?;
+                }
                 self.forgetting = false;
             }
             Input::Change(id) => {
                 self.forgetting = false;
                 if KEYS.contains(&id.as_str()) {
                     self.forget_secrets(ctx);
+                    self.recheck_target(ctx);
                 } else if id != PASSWORD {
                     self.verified = false;
                 }
@@ -365,7 +462,7 @@ impl Panel for Cloud {
             ("cloud", theme::accent())
         };
         super::badge(ui, r(18., status_h / 2. - 22., 44., 44.), icon, tint);
-        let available = if configured && !syncing {
+        let available = if configured && !self.editing && !syncing && !self.forgetting {
             ui.button(
                 r(w - 128., status_h / 2. - 17., 110., 34.),
                 "s3.now",
@@ -388,6 +485,10 @@ impl Panel for Cloud {
             theme::muted(),
         );
 
+        if configured && !self.editing {
+            self.connected_view(ui, r(0., top, w, area.h - top), syncing);
+            return;
+        }
         ui.glass(r(0., top, w, bottom - top), 20.);
         let reuse = self.reuse(ui.ctx);
         let hint = if reuse {
@@ -425,7 +526,11 @@ impl Panel for Cloud {
             ui,
             switches(40. + half),
             "s3.auto",
-            "前台自动同步",
+            if self.restore {
+                "恢复后自动同步"
+            } else {
+                "保存后自动同步"
+            },
             self.auto,
         );
 
@@ -444,7 +549,7 @@ impl Panel for Cloud {
         } else if reuse {
             (
                 "lock",
-                "只修改自动同步时，两项凭据都可留空。更换凭据后请重新验证。",
+                "沿用本机凭据可留空。更换凭据后请重新验证。",
                 theme::muted(),
             )
         } else {
@@ -457,42 +562,85 @@ impl Panel for Cloud {
         ui.icon(r(6., bottom + 12., 16., 16.), icon, tone);
         ui.label(r(30., bottom + 8., w - 36., 24.), hint, 13., tone);
         let y = bottom + 42. + gap;
-        if self.forgetting {
-            ui.label(
-                r(6., y, w - 225., 36.),
-                "移除本机凭据并停止同步？云端数据保留。",
-                14.,
-                theme::red(),
-            );
-            ui.button(r(w - 207., y, 112., 36.), "s3.confirm", "确认断开");
-            ui.button(r(w - 84., y, 84., 36.), "s3.cancel", "取消");
+        let reset_x = if self.restore { w - 224. } else { w - 329. };
+        ui.pill(
+            r(reset_x, y, 76., 36.),
+            "s3.reset",
+            if self.editing { "取消" } else { "重置" },
+            false,
+        );
+        if self.restore {
+            ui.primary(r(w - 134., y, 134., 36.), "s3.connect", "恢复并同步");
         } else {
-            if configured {
-                ui.button(r(0., y, 108., 36.), "s3.forget", "断开同步");
-            }
-            let reset_x = if self.restore { w - 224. } else { w - 329. };
-            ui.pill(r(reset_x, y, 76., 36.), "s3.reset", "重置", false);
-            if self.restore {
-                ui.primary(r(w - 134., y, 134., 36.), "s3.connect", "恢复并同步");
+            let verify = r(w - 240., y, 114., 36.);
+            let save = r(w - 114., y, 114., 36.);
+            if self.verified || reuse {
+                ui.button(verify, "s3.verify", "验证读写");
+                ui.primary(save, "s3.save", "保存设置");
             } else {
-                let verify = r(w - 240., y, 114., 36.);
-                let save = r(w - 114., y, 114., 36.);
-                if self.verified || reuse {
-                    ui.button(verify, "s3.verify", "验证读写");
-                    ui.primary(save, "s3.save", "保存设置");
-                } else {
-                    ui.primary(verify, "s3.verify", "验证读写");
-                    ui.button(save, "s3.save", "保存设置");
-                }
+                ui.primary(verify, "s3.verify", "验证读写");
+                ui.button(save, "s3.save", "保存设置");
             }
         }
     }
 }
 
+impl Cloud {
+    fn connected_view(&self, ui: &mut Ui<'_, '_>, area: Rect, syncing: bool) {
+        let r = |x: f32, y: f32, w: f32, h: f32| Rect::new(area.x + x, area.y + y, w, h);
+        let w = area.w;
+        let enabled = !syncing && !self.forgetting;
+        ui.glass(r(0., 0., w, 84.), 20.);
+        let switch = r(14., 8., w - 28., 68.);
+        if enabled && ui.hover(switch) {
+            ui.fill(switch, theme::accent().alpha(0.06), 14.);
+        }
+        ui.bold(r(22., 15., w - 100., 26.), "自动同步", 15., theme::ink());
+        ui.label(
+            r(22., 42., w - 100., 24.),
+            if syncing {
+                "本次同步结束后即可切换。"
+            } else if self.auto {
+                "在前台定期核对云端，离线时保留本机改动。"
+            } else {
+                "开启后，前台自动上传本机改动并接收其他设备的更新。"
+            },
+            13.,
+            theme::muted(),
+        );
+        draw_switch(ui, switch.inset(8., 0.), self.auto, enabled, 1);
+        if enabled {
+            ui.hit(switch, "s3.auto");
+        }
+
+        ui.glass(r(0., 98., w, 84.), 20.);
+        ui.bold(r(22., 113., w - 180., 26.), "S3 连接", 15., theme::ink());
+        let config = self.saved.as_ref().expect("已连接状态应有配置");
+        let address = format!(
+            "{} / {}",
+            config["bucket"].as_str().unwrap_or(""),
+            config["prefix"].as_str().unwrap_or("")
+        );
+        ui.label(r(22., 140., w - 180., 24.), &address, 13., theme::muted());
+        if enabled {
+            ui.button(r(w - 128., 123., 110., 34.), "s3.edit", "编辑连接");
+        }
+        if self.forgetting {
+            ui.label(
+                r(6., 204., w - 225., 36.),
+                "移除本机凭据并停止同步？云端数据保留。",
+                14.,
+                theme::red(),
+            );
+            ui.button(r(w - 207., 204., 112., 36.), "s3.confirm", "确认断开");
+            ui.button(r(w - 84., 204., 84., 36.), "s3.cancel", "取消");
+        } else if enabled {
+            ui.button(r(0., 204., 108., 36.), "s3.forget", "断开同步");
+        }
+    }
+}
+
 fn toggle(ui: &mut Ui<'_, '_>, r: Rect, id: &str, title: &str, on: bool) {
-    let x = r.right() - 38.;
-    let y = r.y + (r.h - 22.) / 2.;
-    let track = Rect::new(x, y, 38., 22.);
     if ui.hover(r) {
         ui.fill(
             r,
@@ -506,6 +654,14 @@ fn toggle(ui: &mut Ui<'_, '_>, r: Rect, id: &str, title: &str, on: bool) {
         14.,
         theme::ink(),
     );
+    draw_switch(ui, r, on, true, if id == "s3.auto" { 1 } else { 2 });
+    ui.hit(r, id);
+}
+
+fn draw_switch(ui: &mut Ui<'_, '_>, r: Rect, on: bool, enabled: bool, slot: usize) {
+    let x = r.right() - 38.;
+    let y = r.y + (r.h - 22.) / 2.;
+    let track = Rect::new(x, y, 38., 22.);
     let track_color = if on {
         theme::accent()
     } else if ui.surface.increased_contrast {
@@ -513,61 +669,25 @@ fn toggle(ui: &mut Ui<'_, '_>, r: Rect, id: &str, title: &str, on: bool) {
     } else {
         theme::muted().alpha(if theme::dark() { 0.48 } else { 0.34 })
     };
-    ui.fill(track, track_color, 11.);
-    let thumb = x + if on { 18. } else { 2. };
+    ui.fill(
+        track,
+        if enabled {
+            track_color
+        } else {
+            track_color.alpha(0.4)
+        },
+        11.,
+    );
+    // 与外观页不同时绘制，复用两条轨道。用局部坐标避免弹窗缩放后滑块跑出底槽。
+    let logical = Rect::new(if on { 18. } else { 2. }, 0., 18., 18.);
+    let thumb = x + ui.surface.glide(slot, logical).x.clamp(2., 18.);
     ui.fill(
         Rect::new(thumb, y + 3., 18., 18.),
         Color::hex(0x000000).alpha(if theme::dark() { 0.32 } else { 0.16 }),
         9.,
     );
     ui.fill(Rect::new(thumb, y + 2., 18., 18.), WHITE, 9.);
-    ui.hit(r, id);
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_password_rejects_old_sync_controls_and_late_receipts() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
-        let mut cloud = Cloud::default();
-        ctx.status = json!({"hasPassword": false, "configured": true});
-        cloud.enter(&mut ctx, Route::Settings)?;
-        assert!(cloud.saved.is_none());
-        for id in ["s3.verify", "s3.save", "s3.now", "s3.confirm"] {
-            ctx.set(SECRET, "test-only");
-            assert!(cloud.event(&mut ctx, Input::Action(id.into())).is_err());
-            assert!(!ctx.busy() && ctx.field(SECRET).is_empty());
-        }
-        let stale = Input::Done("configure".into(), Ok(json!({"hasPassword": true})));
-        assert!(cloud.event(&mut ctx, stale).is_err());
-        assert_eq!(ctx.status["hasPassword"], false);
-        assert!(cloud.saved.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn credential_reuse_requires_same_address_and_access_mode() {
-        let base = json!({"endpoint":"https://s3.example.com","region":"r1","bucket":"data","prefix":"new","pathStyle":true});
-        for key in KEYS {
-            let mut changed = base.clone();
-            changed[key] = "elsewhere".into();
-            assert!(!same_destination(&base, &changed));
-        }
-        let mut config = base.clone();
-        config["autoSync"] = true.into();
-        assert!(same_destination(&base, &config));
-        config["pathStyle"] = false.into();
-        assert!(!same_destination(&base, &config));
-    }
-
-    #[test]
-    fn failure_takes_precedence_over_previous_success() {
-        let status = json!({"configured": true,"lastSync":"2026-01-01T00:00:00Z","pending":4,"syncError":"读取超时"});
-        let (title, detail, _) = overview(&status);
-        assert!(title.contains("4"));
-        assert_eq!(detail, "读取超时");
-    }
-}
+mod tests;
