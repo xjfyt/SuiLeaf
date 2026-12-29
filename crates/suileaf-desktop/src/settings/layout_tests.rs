@@ -79,10 +79,14 @@ fn check_layout(
     let close = surface
         .hits
         .rect_of(&close_key.to_owned())
-        .context("缺少左上角关闭控件")?;
-    assert_eq!(close.w, close.h);
+        .context("缺少关闭或返回控件")?;
+    let leading = bootstrap || cfg!(target_os = "macos");
     assert!(close.w >= 32. && close.bottom() < first.y);
-    assert!(close.x >= first.x && close.right() < first.right());
+    if leading {
+        assert!(close.x >= first.x && close.right() < first.right());
+    } else {
+        assert!(close.x > first.right() && frame.right() - close.right() <= 20.);
+    }
     let action = |x, y| surface.hits.at(x, y).map(String::as_str);
     assert_eq!(
         action(close.x + close.w / 2., close.y + close.h / 2.),
@@ -90,7 +94,11 @@ fn check_layout(
     );
     assert_eq!(
         action(frame.right() - 40., frame.y + 25.),
-        Some("prefs.surface")
+        Some(if leading {
+            "prefs.surface"
+        } else {
+            "prefs.close"
+        })
     );
     for (x, y) in [
         (1., height / 2.),
@@ -190,7 +198,13 @@ fn modal_consumes_blank_clicks_and_dismisses_only_from_the_outside() -> Result<(
     };
     let frame = modal_rect(Rect::new(0., 0., 1190., 790.));
     ctx.focus("synthetic-field");
-    settings.event(&mut ctx, dispatch(frame.right() - 35., frame.y + 35.)?)?;
+    // 避开 Windows / Linux 右上角的关闭按钮。先核对点到的确实是浮层留白。
+    let blank = (frame.right() - 96., frame.y + 35.);
+    assert_eq!(
+        surface.hits.at(blank.0, blank.1).map(String::as_str),
+        Some("prefs.surface")
+    );
+    settings.event(&mut ctx, dispatch(blank.0, blank.1)?)?;
     assert!(!ctx.form.active() && ctx.next.is_none());
     settings.event(&mut ctx, dispatch(frame.x / 2., frame.y + frame.h / 2.)?)?;
     assert_eq!(ctx.next.take(), Some(Route::Dismiss));

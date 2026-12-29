@@ -47,10 +47,10 @@ pub(super) fn draw(ui: &mut Ui<'_, '_>, area: Rect, current: Tab) -> Rect {
     }
     ui.hit(frame, "prefs.surface");
     backdrop(ui, frame, rail);
-    heading(ui, rail, current.bootstrap());
+    let margin = heading(ui, frame, rail, current.bootstrap());
     navigation(ui, rail, current);
     ui.bold(
-        Rect::new(body.x + 4., frame.y + 14., body.w - 8., 36.),
+        Rect::new(body.x + 4., frame.y + 14., body.w - 8. - margin, 36.),
         current.tabs()[current.index()].2,
         21.,
         theme::ink(),
@@ -100,23 +100,42 @@ fn backdrop(ui: &mut Ui<'_, '_>, frame: Rect, rail: Rect) {
     }
 }
 
-fn heading(ui: &mut Ui<'_, '_>, rail: Rect, bootstrap: bool) {
-    let (id, icon, hint, title) = if bootstrap {
-        ("prefs.back", "back", "返回欢迎页", "恢复笔记库")
-    } else {
-        ("prefs.close", "close", "关闭设置   Esc", "设置")
-    };
+// 恢复向导始终用起始侧的返回按钮。只有可关闭的设置窗跟随平台习惯。
+fn heading(ui: &mut Ui<'_, '_>, frame: Rect, rail: Rect, bootstrap: bool) -> f32 {
     let compact = rail.w < 126.;
-    let x = if compact { (rail.w - 34.) / 2. } else { 10. };
-    let close = Rect::new(rail.x + x, rail.y + 8., 34., 34.);
-    let face = ui.press_transform(close);
-    ui.glass(face, face.h * 0.5);
-    ui.icon_button(close, id, icon, hint);
-    if !compact {
-        let label = Rect::new(rail.x + 51., close.y, rail.w - 56., close.h);
-        let size = if bootstrap && rail.w < 148. { 14. } else { 17. };
-        ui.bold(label, title, size, theme::ink());
+    let left = if compact { (rail.w - 34.) / 2. } else { 10. };
+    let bounds = Rect::new(
+        rail.x + left,
+        rail.y + 8.,
+        frame.right() - 16. - rail.x - left,
+        34.,
+    );
+    let style = CloseStyle::native();
+    let leading = bootstrap || style.leading();
+    if bootstrap {
+        let back = Rect::new(bounds.x, bounds.y, 34., 34.);
+        let face = ui.press_transform(back);
+        ui.glass(face, 17.);
+        ui.icon_button(back, "prefs.back", "back", "返回欢迎页");
+    } else {
+        style.draw(ui, bounds, "prefs.close", "关闭设置   Esc");
     }
+    if !compact || !leading {
+        let offset = if leading { 51. } else { 18. };
+        let label = Rect::new(rail.x + offset, bounds.y, rail.w - offset - 5., bounds.h);
+        let size = if bootstrap && rail.w < 148. { 14. } else { 17. };
+        ui.bold(
+            label,
+            if bootstrap {
+                "恢复笔记库"
+            } else {
+                "设置"
+            },
+            size,
+            theme::ink(),
+        );
+    }
+    if leading { 0. } else { 56. }
 }
 
 fn navigation(ui: &mut Ui<'_, '_>, rail: Rect, current: Tab) {
