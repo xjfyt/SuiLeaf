@@ -2,7 +2,7 @@
 
 > **对应代码** — [Rust 工具链](../../rust-toolchain.toml)、[依赖表](../../Cargo.toml)、[打包脚本](../../scripts/package_desktop.py)、[持续集成](../../.github/workflows/ci.yml)
 > **维护提示** — 修改工具链、私有依赖、应用标识、打包清单或工作流权限时更新。
-> **最后验证** — 2026-12-29（Xcode 27.3 编译蓝白分层图标，macOS 读取应用图标并验证临时签名，移动端备用资源与通用 SVG 核对，实机及发行验收另记）
+> **最后验证** — 2026-12-29（合成程序验证三端桌面归档、命令行工具、Skill 清单和签名次序。实际构建与设备验证见进度记录）
 
 ## 一、获取依赖
 
@@ -28,7 +28,7 @@ Git 身份已配置后，预取锁定依赖，后续构建可断网。若依赖�
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
 cargo fetch --locked
-cargo build --frozen -p suileaf-desktop --bin suileaf
+cargo build --frozen -p suileaf-desktop -p suileaf-cli --bin suileaf --bin suileaf-cli
 ```
 
 ## 二、统一验证
@@ -42,7 +42,7 @@ cargo fmt --all -- --check
 cargo test --workspace --frozen
 ```
 
-桌面归档单测检查三种目录结构、中文文件名、图标容器、可执行位、校验值、签名失败和重复目标。它使用合成程序和模拟签名。真机需单独验证首次打开、中文输入、字体回退、锁定恢复及关闭后再启动。手机还应按各宿主文档执行 SDK 构建、签名和真机测试。
+桌面归档单测检查三种目录结构、命令行工具、Skill 文件清单、中文文件名、图标容器、可执行位、校验值、签名失败和重复目标。它使用合成程序和模拟签名。真机需单独验证首次打开、中文输入、字体回退、锁定恢复及关闭后再启动。手机还应按各宿主文档执行 SDK 构建、签名和真机测试。
 
 准备 Linux ARM64 容器验证时，本机 Docker 须通过 Unix 套接字提供 Linux ARM64 引擎。首次联网获取工具镜像和依赖，其余测试与打包在断网容器中执行。可用下面的命令从相邻 Folio 仓库预取锁定修订，构建调试包。
 
@@ -55,7 +55,7 @@ scripts/linux-container.sh --debug
 
 ## 三、打包本机桌面应用
 
-在目标操作系统直接运行以下命令。版号取自桌面 crate，目标取自本机 Rust 工具链。默认使用 release 配置，`--debug` 生成开发包。缺少依赖缓存时先预取，或移除 `--offline` 允许 Cargo 拉取锁定依赖。
+在目标操作系统直接运行以下命令。一个 Cargo 构建同时生成窗口程序和[本地命令行工具](../../crates/suileaf-cli/)，按包标识和目标名核对可执行文件。版号取自桌面 crate，目标取自本机 Rust 工具链。默认使用 release 配置，`--debug` 生成开发包。缺少依赖缓存时先预取，或移除 `--offline` 允许 Cargo 拉取锁定依赖。
 
 ```sh
 python3 scripts/package_desktop.py --offline
@@ -65,11 +65,13 @@ python3 scripts/package_desktop.py --offline
 
 | 系统 | 生成物 | 检查重点 |
 | --- | --- | --- |
-| macOS | `SuiLeaf.app` 和 ZIP，包标识 `io.github.xjfyt.suileaf` | `codesign --verify --strict SuiLeaf.app`，解压后复查可执行位。使用临时签名，未做 Developer ID 签名或公证 |
-| Windows | 含内嵌图标的 `SuiLeaf.exe` 和独立 `SuiLeaf.ico` 的 ZIP | 解压后在资源管理器中确认程序图标，双击运行。此流程不做 Authenticode 签名 |
-| Linux | 包含 `SuiLeaf/suileaf`、桌面入口和 SVG 图标的 tar.gz | 解压后在 `SuiLeaf` 目录运行 `./suileaf`，分别检查 X11 和 Wayland。验证目标环境的 glibc 和系统库兼容性 |
+| macOS | `SuiLeaf.app` 和 ZIP，包标识 `io.github.xjfyt.suileaf`，工具在 `Contents/Helpers/suileaf-cli` | `codesign --verify --strict --deep SuiLeaf.app`，解压后复查可执行位。使用临时签名，未做 Developer ID 签名或公证 |
+| Windows | 含 `SuiLeaf.exe`、`suileaf-cli.exe` 和独立 `SuiLeaf.ico` 的 ZIP | 解压后在资源管理器中确认程序图标，双击运行。此流程不做 Authenticode 签名 |
+| Linux | 包含 `SuiLeaf/suileaf`、`SuiLeaf/suileaf-cli`、桌面入口和 SVG 图标的 tar.gz | 解压后在 `SuiLeaf` 目录运行 `./suileaf`，分别检查 X11 和 Wayland。验证目标环境的 glibc 和系统库兼容性 |
 
-在输出目录核对校验值。macOS 使用 `shasum -a 256 -c SHA256SUMS.txt`，Linux 使用 `sha256sum -c SHA256SUMS.txt`，Windows 使用 `Get-FileHash -Algorithm SHA256 -Path ./*.zip` 并对照清单。校验和用于发现损坏，仍需核实来源。归档只包含指定可执行文件、图标、系统元数据、中文使用说明和仓库存在的许可说明，不扫描本机配置目录。
+在输出目录核对校验值。macOS 使用 `shasum -a 256 -c SHA256SUMS.txt`，Linux 使用 `sha256sum -c SHA256SUMS.txt`，Windows 使用 `Get-FileHash -Algorithm SHA256 -Path ./*.zip` 并对照清单。校验和用于发现损坏，仍需核实来源。打包脚本只读取指定的程序、图标、系统元数据、中文说明、Skill 文件和仓库内已有的许可说明，不扫描本机配置目录。
+
+[迁移与整理 Skill](../../skills/suileaf/SKILL.md)只随包提供，不会自动注册、启动或授权。macOS 将 `SKILL.md` 和 `agents/openai.yaml` 置于 `SuiLeaf.app/Contents/Resources/skills/suileaf/`，先对命令行工具签名，再签整个应用并递归验证。Windows 与 Linux 放在解压后的 `SuiLeaf/skills/suileaf/`。命令行工具加 `--help` 可离线检查帮助，无须指定笔记库。Linux 容器逐个只读挂载这两份文件，打包后检查两个程序的动态库和工具的帮助输出。
 
 独立菜单安装仅针对 Linux。将 `suileaf` 放在桌面会话的可执行路径中，将解压目录内 `share/applications` 和 `share/icons` 的文件按相对路径复制到用户数据目录中。遇到同名文件先核对已有安装。默认数据目录为 `~/.local/share`，若设置了 `XDG_DATA_HOME` 则使用该目录。
 
@@ -90,7 +92,8 @@ macOS 与 iOS 共用 [SuiLeaf.icon](../../packaging/assets/SuiLeaf.icon)。笔�
 ```sh
 plutil -p SuiLeaf.app/Contents/Info.plist
 ls -l SuiLeaf.app/Contents/Resources
-codesign --verify --strict SuiLeaf.app
+SuiLeaf.app/Contents/Helpers/suileaf-cli --help
+codesign --verify --strict --deep SuiLeaf.app
 ```
 
 ## 五、持续集成范围

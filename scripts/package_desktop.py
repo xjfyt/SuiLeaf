@@ -25,6 +25,9 @@ APPLE_ICON = TEMPLATES / "assets/SuiLeaf.icon"
 BUNDLE_ID = "io.github.xjfyt.suileaf"
 PACKAGE = "suileaf-desktop"
 BINARY = "suileaf"
+CLI = "suileaf-cli"
+SKILL = Path("skills/suileaf")
+SKILL_FILES = ("SKILL.md", "agents/openai.yaml")
 
 
 def run(*args, env=None):
@@ -52,26 +55,50 @@ def native_build(debug, offline):
     lock = "--frozen" if offline else "--locked"
     meta = json.loads(run("cargo", "metadata", lock, "--format-version", "1", "--no-deps"))
     package = next(p for p in meta["packages"] if p["name"] == PACKAGE)
+    cli = next(p for p in meta["packages"] if p["name"] == CLI)
+    binaries = {package["id"]: BINARY, cli["id"]: CLI}
     version = package["version"]
     # 根 manifest 设置了工具链。显式选择本机 target 防止配置文件悄悄交叉编译。
-    args = ["cargo", "build", lock, "-p", PACKAGE, "--bin", BINARY,
+    args = ["cargo", "build", lock, "-p", PACKAGE, "-p", CLI, "--bin", BINARY, "--bin", CLI,
             "--target", host, "--message-format=json-render-diagnostics"]
     if not debug:
         args.append("--release")
     env = dict(os.environ, SUILEAF_ICON_PYTHON=sys.executable) if system == "windows" else None
+    built = {}
     for message in map(json.loads, run(*args, env=env).splitlines()):
-        if (message.get("reason") == "compiler-artifact"
-                and message.get("package_id") == package["id"]
-                and message.get("target", {}).get("name") == BINARY
+        name = binaries.get(message.get("package_id"))
+        if (message.get("reason") == "compiler-artifact" and name
+                and message.get("target", {}).get("name") == name
                 and message.get("executable")):
-            exe = Path(message["executable"])
-            if exe.is_file() and not exe.is_symlink() and exe.stat().st_size:
-                return exe, system, host, version
-    raise ValueError("未找到当前编译产生的 suileaf 可执行文件")
+            built[name] = Path(message["executable"])
+    if built.keys() != {BINARY, CLI}:
+        raise ValueError("编译未同时生成桌面程序和命令行工具")
+    return built[BINARY], built[CLI], system, host, version
+
+
+def check_file(path):
+    """只打包非空普通文件，缺失或意外的链接一律中断。"""
+    if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+        raise ValueError(f"打包需要非空普通文件 {path.name}")
+
+
+def copy_skill(root):
+    """只收录明列的 Skill 说明与元数据，避免把本机配置一起打包。"""
+    for name in SKILL_FILES:
+        relative = SKILL / name
+        if any((ROOT / parent).is_symlink() for parent in relative.parents):
+            raise ValueError("Skill 源目录不能是符号链接")
+        source = ROOT / relative
+        check_file(source)
+        target = root / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with source.open("rb") as src, target.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
 
 
 def copy_exe(binary, dest):
     """仅复制可执行文件，避免把同目录的数据和调试工件放入包。"""
+    check_file(binary)
     dest.parent.mkdir(parents=True, exist_ok=True)
     with binary.open("rb") as source, dest.open("xb") as target:
         shutil.copyfileobj(source, target)
@@ -116,7 +143,7 @@ def macos_icons(resources, props):
     props["CFBundleIconName"] = APPLE_ICON.stem
 
 
-def macos_bundle(binary, version, output):
+def macos_bundle(binary, cli, version, output):
     """生成含图标的本机应用，签名校验通过后才进入归档。"""
     app = output / "SuiLeaf.app"
     contents = app / "Contents"
@@ -131,19 +158,25 @@ def macos_bundle(binary, version, output):
     with (contents / "Info.plist").open("xb") as stream:
         plistlib.dump(props, stream)
     copy_exe(binary, contents / "MacOS" / BINARY)
-    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", app],
-                   check=True)
-    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", app], check=True)
+    helper = contents / "Helpers" / CLI
+    copy_exe(cli, helper)
+    copy_skill(resources)
+    # 先签名嵌套代码，再封装含 Skill 资源的应用。
+    for item in (helper, app):
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none", item],
+                       check=True)
+    subprocess.run(["/usr/bin/codesign", "--verify", "--strict", "--deep", app], check=True)
     return app
 
 
-def desktop_layout(binary, system, version, output):
+def desktop_layout(binary, cli, system, version, output):
     if system == "macos":
-        return macos_bundle(binary, version, output)
+        return macos_bundle(binary, cli, version, output)
     app = output / "SuiLeaf"
     app.mkdir()
     if system == "linux":
         copy_exe(binary, app / BINARY)
+        copy_exe(cli, app / CLI)
         icons = app / "share/icons/hicolor/scalable/apps"
         applications = app / "share/applications"
         icons.mkdir(parents=True)
@@ -152,9 +185,11 @@ def desktop_layout(binary, system, version, output):
         shutil.copy(TEMPLATES / "linux" / f"{BUNDLE_ID}.desktop", applications)
     elif system == "windows":
         copy_exe(binary, app / "SuiLeaf.exe")
+        copy_exe(cli, app / f"{CLI}.exe")
         make_icon(ICON, app / "SuiLeaf.ico")
     else:
         raise ValueError("无法识别桌面平台")
+    copy_skill(app)
     return app
 
 
@@ -166,11 +201,11 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def package(binary, system, version, name, directory):
+def package(binary, cli, system, version, name, directory):
     """独占创建目标目录。校验文件最后生成，失败后可用新目录重试。"""
     output = directory / name
     output.mkdir(parents=True, exist_ok=False)
-    app = desktop_layout(binary, system, version, output)
+    app = desktop_layout(binary, cli, system, version, output)
     extras = [TEMPLATES / "使用说明.txt"]
     extras.extend(p for p in (ROOT / "LICENSE", ROOT / "NOTICE") if p.is_file())
     for source in extras:
@@ -209,9 +244,9 @@ def main():
     parser.add_argument("--out-dir", type=Path, default=ROOT / "dist", help="产物的父目录")
     args = parser.parse_args()
     try:
-        binary, system, host, version = native_build(args.debug, args.offline)
+        binary, cli, system, host, version = native_build(args.debug, args.offline)
         name = f"SuiLeaf-{version}-{host}" + ("-debug" if args.debug else "")
-        print(package(binary, system, version, name, args.out_dir.resolve()))
+        print(package(binary, cli, system, version, name, args.out_dir.resolve()))
         return 0
     except FileExistsError:
         print("目标已存在，保留已有内容。请用 --out-dir 指定新的父目录。", file=sys.stderr)

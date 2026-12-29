@@ -66,8 +66,9 @@ case "$action" in
   *) echo "未知选项，请使用 --help" >&2; exit 2 ;;
 esac
 
-inputs=(Cargo.toml Cargo.lock crates assets/emoji.tsv packaging scripts/package_desktop.py scripts/desktop_icons.py LICENSE NOTICE)
-for path in "${inputs[@]}" assets scripts target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
+inputs=(Cargo.toml Cargo.lock crates assets/emoji.tsv packaging scripts/package_desktop.py scripts/desktop_icons.py
+        skills/suileaf/SKILL.md skills/suileaf/agents/openai.yaml LICENSE NOTICE)
+for path in "${inputs[@]}" assets scripts skills skills/suileaf skills/suileaf/agents target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
   if [[ -L "$path" ]]; then echo "不支持符号链接路径 $path" >&2; exit 1; fi
 done
 if [[ ! -f Cargo.lock ]]; then
@@ -143,6 +144,9 @@ done
   cd /output/SuiLeaf-*/
   sha256sum --check SHA256SUMS.txt
   tar -tzf ./*.tar.gz
-  ldd SuiLeaf/suileaf | tee /tmp/libraries
-  ! grep -q "not found" /tmp/libraries
+  for exe in SuiLeaf/suileaf SuiLeaf/suileaf-cli; do
+    ldd "$exe" | tee /tmp/libraries
+    if grep -q "not found" /tmp/libraries; then exit 1; fi
+  done
+  SuiLeaf/suileaf-cli --help
 ' suileaf "$action"

@@ -17,3 +17,10 @@ Linux     解压后进入 SuiLeaf 目录，运行 ./suileaf
 Linux 选用系统菜单入口时，可将 suileaf 放入桌面会话可执行路径，再将
 share 下的文件按相对路径放入用户数据目录。遇到同名文件请先核对已有安装。
 桌面字体缺少汉字时请安装支持中文的系统字体。
+
+可选的本机迁移工具
+日常写作无须运行命令行工具。工具与 Skill 随包提供，不会自动注册或访问笔记。
+macOS 工具在 SuiLeaf.app/Contents/Helpers/suileaf-cli，说明在 Contents/Resources/skills/suileaf/SKILL.md。
+Windows 和 Linux 工具分别是 suileaf-cli.exe 与 suileaf-cli，说明在程序旁的 skills/suileaf/SKILL.md。
+添加 --help 可查看帮助。迁移前请退出桌面程序，先备份并使用离线副本预览，核对范围后再写入。
+不要向外部助手发送密码或恢复码。

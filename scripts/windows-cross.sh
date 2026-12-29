@@ -112,20 +112,24 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
         if [ "$PROFILE" = check ]; then
             exec cargo --config /vendor/config.toml check --frozen --target "$target" --workspace --all-targets
         fi
-        set -- build --frozen --target "$target" -p suileaf-desktop --bin suileaf
+        set -- build --frozen --target "$target" -p suileaf-desktop -p suileaf-cli --bin suileaf --bin suileaf-cli
         if [ "$PROFILE" = release ]; then set -- "$@" --release; fi
         cargo --config /vendor/config.toml "$@"
-        exe="/out/$target/$PROFILE/suileaf.exe"
-        # 只读 PE 导入表，避免把依赖未打包的 MinGW 运行库误判为可分发版本。
-        x86_64-w64-mingw32-objdump -f "$exe" | grep "file format pei-x86-64"
-        x86_64-w64-mingw32-objdump -h "$exe" | grep -E "[[:space:]]\.rsrc[[:space:]]"
-        imports=$(x86_64-w64-mingw32-objdump -p "$exe" | grep "DLL Name:")
-        printf "%s\n" "$imports"
-        if printf "%s\n" "$imports" | grep -Ei "DLL Name: lib(gcc|winpthread|stdc|crypto|ssl|sqlite)"; then
-            echo "检测到外部运行库，请先处理依赖" >&2
-            exit 1
-        fi
-        cp "$exe" /export/suileaf.exe
+        # 检查两个程序的 PE 架构与运行库。仅桌面程序需要内嵌图标资源。
+        for name in suileaf.exe suileaf-cli.exe; do
+            exe="/out/$target/$PROFILE/$name"
+            x86_64-w64-mingw32-objdump -f "$exe" | grep "file format pei-x86-64"
+            if [ "$name" = suileaf.exe ]; then
+                x86_64-w64-mingw32-objdump -h "$exe" | grep -E "[[:space:]]\.rsrc[[:space:]]"
+            fi
+            imports=$(x86_64-w64-mingw32-objdump -p "$exe" | grep "DLL Name:")
+            printf "%s\n" "$imports"
+            if printf "%s\n" "$imports" | grep -Ei "DLL Name: lib(gcc|winpthread|stdc|crypto|ssl|sqlite)"; then
+                echo "检测到外部运行库，请先处理依赖" >&2
+                exit 1
+            fi
+            cp "$exe" "/export/$name"
+        done
     '
 [ "$profile" != check ] || exit 0
 
@@ -143,8 +147,7 @@ sys.path.insert(0, "scripts")
 from package_desktop import package
 
 exe = Path(sys.argv[1])
-if not exe.is_file() or exe.is_symlink():
-    raise SystemExit("未生成 Windows 可执行文件")
+cli = exe.with_name("suileaf-cli.exe")
 metadata = json.loads(subprocess.check_output(
     ["cargo", "metadata", "--frozen", "--format-version", "1", "--no-deps"]
 ))
@@ -153,5 +156,5 @@ if not re.fullmatch(r"[0-9A-Za-z.+-]+", version):
     raise SystemExit("无法确认桌面端版本")
 suffix = "-debug" if sys.argv[3] == "debug" else ""
 name = f"SuiLeaf-{version}-x86_64-pc-windows-gnu{suffix}"
-print(package(exe, "windows", version, name, Path(sys.argv[2])))
+print(package(exe, cli, "windows", version, name, Path(sys.argv[2])))
 PYTHON
