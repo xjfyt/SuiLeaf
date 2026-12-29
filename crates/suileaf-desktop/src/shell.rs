@@ -48,7 +48,17 @@ pub struct Shell {
 }
 
 impl Shell {
-    pub fn new(mut ctx: Ctx) -> Result<Self> {
+    pub fn new(ctx: Ctx) -> Result<Self> {
+        let start = ctx.status["unlocked"] != true
+            && (ctx.status["exists"] == false || ctx.status["autoOpen"] == true);
+        let mut app = Self::locked(ctx)?;
+        if start {
+            app.dispatch(Input::Action("vault-open-local".into()))?;
+        }
+        Ok(app)
+    }
+
+    fn locked(mut ctx: Ctx) -> Result<Self> {
         let route = Route::Lock;
         let mut panel = panel_for(&route);
         panel.enter(&mut ctx, route.clone())?;
@@ -159,6 +169,16 @@ impl Shell {
         self.panel = panel_for(&route);
         self.route = route.clone();
         self.panel.enter(&mut self.ctx, route)?;
+        if self.route == Route::Lock && self.ctx.status["exists"] == false {
+            // 从空库恢复流程返回时继续使用本地模式。
+            self.panel
+                .event(&mut self.ctx, Input::Action("vault-open-local".into()))?;
+        }
+        if self.route.full() {
+            self.surface.clear_feedback();
+        } else {
+            self.surface.page_feedback();
+        }
         self.refresh_tree()?;
         rename_result
     }
@@ -217,12 +237,13 @@ impl Shell {
         self.privacy = !focused;
         self.ctx.mods = Default::default();
         if !focused {
+            self.surface.clear_feedback();
             self.dismiss_picker();
             self.surface.hover_since = None;
             self.panel.blur();
             self.surface.reset();
         } else {
-            if self.last_action.elapsed() >= IDLE {
+            if self.needs_lock() {
                 self.lock();
             }
             self.next_sync = Instant::now();
@@ -230,7 +251,13 @@ impl Shell {
         self.ctx.redraw();
     }
 
+    fn needs_lock(&self) -> bool {
+        (self.ctx.status["autoOpen"] != true || self.panel.sensitive())
+            && self.last_action.elapsed() >= IDLE
+    }
+
     pub fn lock(&mut self) {
+        self.surface.clear_feedback();
         self.dismiss_picker();
         if self.ctx.busy() {
             self.lock_after_job = true;
@@ -241,7 +268,9 @@ impl Shell {
         self.activity();
         if self.guarded.is_some() {
             self.ctx.clear_fields();
-            self.ctx.focus(UNLOCK);
+            if self.ctx.status["autoOpen"] != true {
+                self.ctx.focus(UNLOCK);
+            }
             return;
         }
         if self.ctx.status["unlocked"] == true {
@@ -250,7 +279,9 @@ impl Shell {
                 self.guarded = Some(std::mem::take(&mut self.ctx.form));
                 self.ctx.next = None;
                 self.ctx.notice = None;
-                self.ctx.focus(UNLOCK);
+                if self.ctx.status["autoOpen"] != true {
+                    self.ctx.focus(UNLOCK);
+                }
                 self.surface.reset();
             }
         } else if self.route.full() {
@@ -259,6 +290,7 @@ impl Shell {
     }
 
     pub fn close(&mut self) -> Result<()> {
+        self.surface.clear_feedback();
         if self.ctx.busy() {
             bail!("请等待当前任务完成后再退出");
         }
@@ -278,6 +310,9 @@ impl Shell {
         }
         self.ctx.redraw();
         if let Some(input) = form::handle(&mut self.ctx, event)? {
+            if let Input::Submit(id) = &input {
+                self.surface.submit_feedback(id);
+            }
             if self.guarded.is_some() {
                 match input {
                     Input::Action(cmd) if cmd == "$resume" => self.verify()?,
@@ -311,7 +346,11 @@ impl Shell {
     }
 
     fn verify(&mut self) -> Result<()> {
-        let req = json!({"op":"verifyPassword","password":self.ctx.field(UNLOCK)});
+        let req = if self.ctx.status["autoOpen"] == true {
+            json!({"op":"verifyLocal"})
+        } else {
+            json!({"op":"verifyPassword","password":self.ctx.field(UNLOCK)})
+        };
         self.ctx.clear_fields();
         self.ctx.start(REAUTH, req)
     }
@@ -337,6 +376,7 @@ impl Shell {
             "," => Route::Settings,
             _ => return Ok(false),
         };
+        self.surface.key_feedback(key);
         self.navigate(route)?;
         Ok(true)
     }
@@ -346,6 +386,7 @@ impl Shell {
             return Ok(false);
         }
         self.ctx.redraw();
+        self.surface.press_feedback(x, y);
         let shift = self.ctx.mods.shift_key();
         let hit = self.surface.hits.at(x, y).cloned();
         if self.picker.is_open() {
@@ -431,7 +472,26 @@ impl Shell {
             // 先同步当前解锁状态，再让回执决定是否进入受保护页面。
             let refresh = self.ctx.refresh(false);
             let dispatch = self.dispatch(input);
-            if self.lock_after_job || self.last_action.elapsed() >= IDLE {
+            // 从空库进入恢复流程可能在移动目录后失去会话。原库无法重新打开时
+            // 不再展示旧状态或隐私表单，也不能借自动创建掩盖磁盘错误。
+            if refresh.is_ok() && self.ctx.status["unlocked"] == false && !self.route.full() {
+                self.dismiss_picker();
+                self.surface.clear_feedback();
+                self.surface.reset();
+                self.guarded = None;
+                self.ctx.reset();
+                self.ctx.open_note_id = None;
+                self.ctx.return_note = None;
+                self.ctx.sidebar_dirty = true;
+                self.tree = SidebarTree::default();
+                self.route = Route::Lock;
+                self.panel = panel_for(&self.route);
+                self.panel.enter(&mut self.ctx, Route::Lock)?;
+                self.lock_after_job = false;
+                dispatch?;
+                bail!("笔记库已关闭，请检查保存位置后再试");
+            }
+            if self.lock_after_job || self.needs_lock() {
                 self.lock();
             }
             refresh?;
@@ -443,7 +503,7 @@ impl Shell {
         }
         if now >= self.next_tick {
             self.next_tick = now + Duration::from_secs(1);
-            if self.last_action.elapsed() >= IDLE {
+            if self.needs_lock() {
                 self.lock();
             }
             if !self.ctx.busy() && self.guarded.is_none() {
@@ -504,13 +564,22 @@ impl Shell {
                 23.,
                 crate::theme::ink(),
             );
-            ui.label(
-                Rect::new(r.x, r.y + 51., r.w, 26.),
-                "输入主密码继续处理未提交的内容。",
-                14.,
-                crate::theme::muted(),
-            );
-            ui.field(Rect::new(r.x, r.y + 98., r.w, 43.), UNLOCK, "主密码", true);
+            if ui.ctx.status["autoOpen"] == true {
+                ui.label(
+                    Rect::new(r.x, r.y + 51., r.w, 26.),
+                    "继续编辑后，请先保存或取消改动。",
+                    14.,
+                    crate::theme::muted(),
+                );
+            } else {
+                ui.label(
+                    Rect::new(r.x, r.y + 51., r.w, 26.),
+                    "输入主密码继续处理未提交的内容。",
+                    14.,
+                    crate::theme::muted(),
+                );
+                ui.field(Rect::new(r.x, r.y + 98., r.w, 43.), UNLOCK, "主密码", true);
+            }
             ui.primary(Rect::new(r.x, r.y + 157., r.w, 43.), "$resume", "继续编辑");
         } else if !self.route.has_tree() {
             self.panel.draw(&mut ui, area);
@@ -519,8 +588,14 @@ impl Shell {
             let body = Rect::new(SIDEBAR, 0., (area.w - SIDEBAR).max(0.), area.h);
             self.panel.draw(&mut ui, body);
         }
+        if self.guarded.is_none() {
+            ui.finish_feedback(area, self.route.has_tree());
+        }
         if self.picker.is_open() && self.guarded.is_none() {
             self.picker.draw(&mut ui, area);
+            if self.picker.is_open() {
+                ui.popover_feedback();
+            }
         }
         if !ui.ctx.busy() && ui.ctx.notice.is_none() {
             ui.explain_hover(area);

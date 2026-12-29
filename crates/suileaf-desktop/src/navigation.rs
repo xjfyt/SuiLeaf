@@ -40,7 +40,7 @@ pub(crate) fn backdrop(ui: &mut Ui, r: Rect) {
     ui.f.shadow(r, RADIUS, 4., 0.8, shade.alpha(0.05), None);
     if ui.surface.native_sidebar && !ui.surface.reduced_transparency {
         // 只在原生材质覆盖的区域写入透明通道，正文始终完全不透明。
-        let opacity = if theme::dark() { 0.71 } else { 0.33 };
+        let opacity = if theme::dark() { 0.62 } else { 0.23 };
         ui.f.clear_rect(r, theme::panel().alpha(opacity));
         ui.f.round_corners(r, RADIUS, theme::bg());
     } else if ui.surface.reduced_transparency {
@@ -102,7 +102,8 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree) {
     let home = Rect::new(r.x + 9., 49., r.w - 18., 33.);
     ui.hit(home, "$today");
     if ui.hover(home) {
-        ui.fill(home, theme::tint(), 16.5);
+        let level = ui.surface.hover_level();
+        ui.fill(home, theme::tint().alpha(level), 16.5);
         ui.surface.tooltip = Some((home, "打开今天的日记".into()));
     }
     ui.icon(
@@ -125,8 +126,11 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree) {
     } else {
         theme::ink()
     };
-    if active || ui.hover(settings) {
-        ui.fill(settings, theme::tint(), 17.5);
+    if active {
+        ui.glass_selection(settings, theme::accent());
+    } else if ui.hover(settings) {
+        let level = ui.surface.hover_level();
+        ui.fill(settings, theme::tint().alpha(level), 17.5);
     }
     ui.icon(
         Rect::new(settings.x + 10., settings.y + 8., 19., 19.),

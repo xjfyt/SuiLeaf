@@ -1,12 +1,12 @@
 //! 窗口外观和强调色属于这台设备。保存成功后才把服务回执应用到当前窗口。
 use crate::theme;
 use crate::ui::*;
-use plinth_render::StrokeStyle;
+use plinth_render::{ColorStop, Corners, GradientShape, StrokeStyle};
 
 const MODES: [(&str, &str, &str); 3] = [
     ("system", "跟随系统", "display"),
     ("light", "浅色", "sun"),
-    ("abyss", "深色 Abyss", "moon"),
+    ("abyss", "深色", "moon"),
 ];
 const COLORS: [(&str, &str); 4] = [
     ("blue", "蓝色"),
@@ -150,28 +150,54 @@ fn draw_modes(ui: &mut Ui<'_, '_>, card: Rect, choice: Choice) {
         16.,
         theme::ink(),
     );
-    let step = (card.w - 28.) / 3.;
-    for (index, (key, title, icon)) in MODES.iter().copied().enumerate() {
-        let selected = choice.mode == index;
-        let middle = card.x + 14. + step * (index as f32 + 0.5);
-        let hit = Rect::new(
-            middle - step / 2. + 3.,
+    // 动画只改变绘制边界，保留原始点击区域。快速横跨多项也能指向正确的模式。
+    let step = (card.w - 28.) / MODES.len() as f32;
+    let item = |index: usize| {
+        Rect::new(
+            card.x + 17. + step * index as f32,
             card.y + 47.,
             step - 6.,
             card.h - 60.,
+        )
+    };
+    let window = |area: Rect| {
+        let height = area.h - 56.;
+        let width = (area.w - 26.).min(height * 1.76);
+        Rect::new(area.x + (area.w - width) * 0.5, area.y + 10., width, height)
+    };
+
+    let active = ui.surface.glide(2, item(choice.mode));
+    let ring = window(ui.press_transform(active)).inset(-4., -4.);
+    let accent = theme::accent();
+    if !ui.surface.reduced_transparency {
+        ui.f.shadow(ring, 16., 9., 2., accent.alpha(0.17), None);
+        ui.fill(ring, accent.alpha(0.11), 16.);
+        ui.border(
+            ring.inset(1.5, 1.5),
+            WHITE.alpha(if theme::dark() { 0.34 } else { 0.9 }),
+            14.5,
         );
-        let cropped = (step - 32.).min((card.h - 116.) * 1.76);
-        let h = card.h - 116.;
-        let frame = Rect::new(middle - cropped * 0.5, card.y + 57., cropped, h);
+    }
+    let stroke = if ui.surface.increased_contrast {
+        3.
+    } else {
+        2.
+    };
+    ui.f.stroke_rounded(ring, 16., StrokeStyle::new(stroke), accent, card);
+    for (index, (key, title, icon)) in MODES.iter().copied().enumerate() {
+        let selected = choice.mode == index;
+        let hit = item(index);
+        let area = ui.press_transform(hit);
+        let middle = area.x + area.w * 0.5;
+        let frame = window(area);
         let color = if selected || ui.hover(hit) {
-            theme::accent()
+            accent
         } else {
             theme::muted()
         };
-        if selected || ui.hover(hit) {
-            let ring = frame.inset(-4., -4.);
-            let width = if selected { 2.5 } else { 1. };
-            ui.f.stroke_rounded(ring, 16., StrokeStyle::new(width), color, hit);
+        if !selected && ui.hover(hit) {
+            let level = ui.surface.hover_level();
+            ui.border(frame.inset(-4., -4.), accent.alpha(0.65 * level), 16.);
         }
         preview(ui.f, frame, key, COLORS[choice.accent].0);
         let width = ui.width(title, 14.) + 2.;
@@ -180,7 +206,7 @@ fn draw_modes(ui: &mut Ui<'_, '_>, card: Rect, choice: Choice) {
         ui.icon(Rect::new(x, y + 4., 17., 17.), icon, color);
         let text = Rect::new(x + 24., y, width + 3., 25.);
         if selected {
-            ui.bold(text, title, 14., theme::accent());
+            ui.bold(text, title, 14., accent.readable(theme::card(), 4.5));
         } else {
             ui.label(text, title, 14., theme::ink());
         }
@@ -197,29 +223,49 @@ fn draw_colors(ui: &mut Ui<'_, '_>, card: Rect, choice: Choice) {
         theme::ink(),
     );
     let step = (card.w - 32.) / COLORS.len() as f32;
-    for (index, (key, label)) in COLORS.iter().copied().enumerate() {
-        let area = Rect::new(
+    let item = |index: usize| {
+        Rect::new(
             card.x + 20. + step * index as f32,
             card.y + 55.,
             step - 8.,
             50.,
-        );
+        )
+    };
+    let active = ui.surface.glide(1, item(choice.accent));
+    let capsule = ui.press_transform(active);
+    ui.glass_selection(capsule, theme::accent());
+    for (index, (key, label)) in COLORS.iter().copied().enumerate() {
+        let hit = item(index);
+        let area = ui.press_transform(hit);
         let selected = choice.accent == index;
         let color = theme::accent_sample(key, theme::dark());
-        if selected || ui.hover(area) {
-            ui.fill(
-                area,
-                color.alpha(if selected { 0.13 } else { 0.065 }),
-                area.h / 2.,
-            );
+        if !selected && ui.hover(hit) {
+            let level = ui.surface.hover_level();
+            ui.fill(area, color.alpha(0.08 * level), area.h / 2.);
             if ui.surface.increased_contrast {
                 ui.border(area, color, area.h / 2.);
             }
         }
         let width = ui.width(label, 14.);
         let x = area.x + (area.w - 40. - width) * 0.5;
-        let circle = Rect::new(x, area.y + 10., 30., 30.);
+        let circle = Rect::new(x, area.y + (area.h - 30.) * 0.5, 30., 30.);
         ui.fill(circle, color, 15.);
+        if !ui.surface.reduced_transparency {
+            // 保留中央的主题原色，让边缘反光避开勾选标记。
+            ui.f.fill_gradient(
+                circle,
+                Corners::all(15.),
+                GradientShape::Linear(156.),
+                &[
+                    ColorStop::new(WHITE.alpha(0.32), 0.),
+                    ColorStop::new(WHITE.alpha(0.), 0.36),
+                    ColorStop::new(WHITE.alpha(0.), 0.68),
+                    ColorStop::new(WHITE.alpha(0.16), 1.),
+                ],
+                circle,
+            );
+            ui.border(circle.inset(1., 1.), WHITE.alpha(0.21), 14.);
+        }
         if selected {
             ui.icon(
                 circle.inset(5., 5.),
@@ -233,7 +279,7 @@ fn draw_colors(ui: &mut Ui<'_, '_>, card: Rect, choice: Choice) {
         } else {
             ui.label(text, label, 14., theme::ink());
         }
-        ui.hit(area, &format!("appearance.accent.{key}"));
+        ui.hit(hit, &format!("appearance.accent.{key}"));
     }
 }
 
@@ -297,6 +343,8 @@ mod tests {
     #[test]
     fn changes_are_independent_and_reject_unknown_appearance_keys() -> Result<()> {
         let choice = Choice::parse(&json!({"mode":"abyss","accent":"rose"}))?;
+        assert_eq!(MODES[choice.mode].1, "深色");
+        assert_eq!(choice.request()["mode"], "abyss");
         assert_eq!(
             choice.changed("appearance.mode.light").unwrap().request(),
             json!({"op":"setAppearance","mode":"light","accent":"rose"})

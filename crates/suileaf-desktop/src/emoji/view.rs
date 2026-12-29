@@ -26,7 +26,7 @@ fn bounds(area: Rect, anchor: Rect, paging: bool) -> Rect {
 
 impl Menu {
     pub(super) fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
-        ui.surface.reset();
+        ui.surface.reset_hits();
         ui.hit(area, "emoji.dismiss");
         let paging = self.last_row() > 0;
         let panel = bounds(area, self.anchor, paging);

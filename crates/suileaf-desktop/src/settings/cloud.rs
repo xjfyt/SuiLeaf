@@ -88,6 +88,10 @@ impl Cloud {
         self.forgetting
     }
 
+    fn needs_password(&self, ctx: &Ctx) -> bool {
+        !self.restore && ctx.status["hasPassword"] == false
+    }
+
     fn reset(&mut self, ctx: &mut Ctx, restore: bool) -> Result<()> {
         *self = Self {
             restore,
@@ -95,6 +99,9 @@ impl Cloud {
             ..Default::default()
         };
         ctx.clear_fields();
+        if self.needs_password(ctx) {
+            return Ok(());
+        }
         if !restore && ctx.status["configured"] == true {
             let config = ctx.call(json!({"op":"syncConfig"}))?;
             for key in KEYS {
@@ -257,6 +264,16 @@ impl Panel for Cloud {
     }
 
     fn event(&mut self, ctx: &mut Ctx, input: Input) -> Result<()> {
+        if self.needs_password(ctx) {
+            // 旧窗口的命中或异步回执都不能恢复凭据、重新发起同步或覆盖当前状态。
+            if matches!(&input, Input::Action(id) if id.starts_with("s3."))
+                || matches!(&input, Input::Done(..))
+            {
+                self.reset(ctx, false)?;
+                bail!("请先在「隐私与解锁」设置主密码，再开启同步");
+            }
+            return Ok(());
+        }
         match input {
             Input::Action(id) => self.action(ctx, &id)?,
             Input::Done(op, reply) => self.completed(ctx, &op, reply)?,
@@ -293,6 +310,27 @@ impl Panel for Cloud {
     fn draw(&mut self, ui: &mut Ui<'_, '_>, area: Rect) {
         let r = |x: f32, y: f32, w: f32, h: f32| Rect::new(area.x + x, area.y + y, w, h);
         let w = area.w;
+        if self.needs_password(ui.ctx) {
+            ui.glass(r(0., 0., w, 108.), 20.);
+            super::badge(ui, r(18., 31., 46., 46.), "cloud", theme::accent());
+            ui.bold(
+                r(80., 25., w - 225., 26.),
+                "同步前请先设置主密码",
+                16.,
+                theme::ink(),
+            );
+            ui.label(
+                r(80., 55., w - 225., 25.),
+                "在其他设备上打开云端笔记库时需要主密码。",
+                13.,
+                theme::muted(),
+            );
+            ui.primary(r(w - 130., 36., 110., 36.), "prefs.privacy", "隐私与解锁");
+            if super::privacy::can_restore(&ui.ctx.status) {
+                super::archive::restore_link(ui, r(0., 124., w, 36.));
+            }
+            return;
+        }
         // 小窗口保留全部表单与底部确认区，大窗口把余量分给行距。
         let gap = ((area.h - 494.) / 8.).clamp(0., 6.);
         let status_h = 72. + gap;
@@ -489,6 +527,26 @@ fn toggle(ui: &mut Ui<'_, '_>, r: Rect, id: &str, title: &str, on: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_password_rejects_old_sync_controls_and_late_receipts() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
+        let mut cloud = Cloud::default();
+        ctx.status = json!({"hasPassword": false, "configured": true});
+        cloud.enter(&mut ctx, Route::Settings)?;
+        assert!(cloud.saved.is_none());
+        for id in ["s3.verify", "s3.save", "s3.now", "s3.confirm"] {
+            ctx.set(SECRET, "test-only");
+            assert!(cloud.event(&mut ctx, Input::Action(id.into())).is_err());
+            assert!(!ctx.busy() && ctx.field(SECRET).is_empty());
+        }
+        let stale = Input::Done("configure".into(), Ok(json!({"hasPassword": true})));
+        assert!(cloud.event(&mut ctx, stale).is_err());
+        assert_eq!(ctx.status["hasPassword"], false);
+        assert!(cloud.saved.is_none());
+        Ok(())
+    }
 
     #[test]
     fn credential_reuse_requires_same_address_and_access_mode() {

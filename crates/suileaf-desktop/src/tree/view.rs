@@ -54,7 +54,7 @@ impl SidebarTree {
         {
             selection(ui, r, row_at(r, line), changed);
         } else {
-            ui.surface.selection = None;
+            ui.surface.forget_row();
         }
         for (line, row) in visible.iter().enumerate() {
             let index = start + line;
@@ -210,22 +210,9 @@ fn header(ui: &mut Ui<'_, '_>, r: Rect, row: &Row) {
     }
 }
 
-fn selection(ui: &mut Ui<'_, '_>, area: Rect, mut r: Rect, changed: bool) {
-    // 仅切换文档时滑动。滚动、折叠或窗口缩放后，旧坐标不能再用作高亮的起点。
-    let bounds = area.y..=area.bottom() - r.h;
-    if ui.surface.selection.is_some_and(|(from, to, _)| {
-        !bounds.contains(&from) || !bounds.contains(&to) || (!changed && to != r.y)
-    }) {
-        ui.surface.selection = None;
-    }
-    r.y = ui.surface.selection_top(r.y);
-    ui.fill(r, theme::tint(), r.h * 0.5);
-    let edge = if ui.surface.increased_contrast {
-        theme::accent()
-    } else {
-        theme::accent().alpha(0.1)
-    };
-    ui.border(r, edge, r.h * 0.5);
+fn selection(ui: &mut Ui<'_, '_>, area: Rect, r: Rect, changed: bool) {
+    let selection = ui.surface.tree_selection(area, r, changed);
+    ui.glass_selection(selection, theme::accent());
 }
 
 fn item(ui: &mut Ui<'_, '_>, r: Rect, row: &Row, index: usize, active: bool, current_table: bool) {

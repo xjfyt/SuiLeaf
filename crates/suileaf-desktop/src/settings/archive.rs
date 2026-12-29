@@ -1,5 +1,5 @@
 //! 本机备份与明文导出。选择文件夹后显示新目标并等待单独确认。
-//! 恢复只在无笔记库的欢迎页提供，后端会再次校验空库和备份完整性。
+//! 空库允许转入恢复向导，后端会再次校验空库和备份完整性。
 
 use std::path::{Path, PathBuf};
 
@@ -63,6 +63,28 @@ fn restore_request(path: &str, password: &str, recovery: Option<(&str, &str)>) -
     Ok(json!({"op":"restoreBackup","path":path,"password":password}))
 }
 
+/// 只在空库且未选定导出位置时提供恢复入口。实际切换前由设置页重新确认库状态。
+pub(super) fn restore_link(ui: &mut Ui<'_, '_>, row: Rect) {
+    ui.label(
+        Rect::new(row.x + 6., row.y, row.w - 174., row.h),
+        "本机笔记库为空，可从加密备份或 S3 恢复。",
+        13.,
+        theme::muted(),
+    );
+    ui.button(
+        Rect::new(row.right() - 152., row.y, 152., row.h),
+        "prefs.restore",
+        "恢复已有笔记库",
+    );
+}
+
+fn check_backup_access(ctx: &Ctx) -> Result<()> {
+    if ctx.status["hasPassword"] == false {
+        bail!("请先在「隐私与解锁」设置主密码，再创建加密备份");
+    }
+    Ok(())
+}
+
 impl Archive {
     pub(super) fn has_destination(&self) -> bool {
         self.path.is_some()
@@ -113,6 +135,9 @@ impl Archive {
     fn write(&self, ctx: &mut Ctx) -> Result<()> {
         if self.report.is_some() || self.restore {
             bail!("请重新选择导出位置");
+        }
+        if !self.export {
+            check_backup_access(ctx)?;
         }
         let path = self.path.as_deref().context("请先选择目标文件夹")?;
         let op = if self.export { "export" } else { "backup" };
@@ -180,14 +205,26 @@ impl Archive {
 
     fn draw_normal(&self, ui: &mut Ui<'_, '_>, area: Rect) {
         let row_h = 120. + ((area.h - 494.) / 4.).clamp(0., 12.);
-        for (i, (title, detail, extra, id, label)) in [
+        let needs_password = ui.ctx.status["hasPassword"] == false;
+        let backup = if needs_password {
+            (
+                "加密备份",
+                "请先设置主密码，再创建加密备份。",
+                "在新设备上用主密码或离线恢复码还原。",
+                "prefs.privacy",
+                "隐私与解锁",
+            )
+        } else {
             (
                 "加密备份",
                 "包含所有历史版本、附件和单篇加密记录。",
                 "可在新设备上用原主密码或离线恢复码还原。",
                 "backup.folder",
                 "创建备份…",
-            ),
+            )
+        };
+        for (i, (title, detail, extra, id, label)) in [
+            backup,
             (
                 "明文导出",
                 "导出 Markdown 笔记、引用附件，以及 CSV 和 JSON 数据表。",
@@ -223,7 +260,15 @@ impl Archive {
 
         let y = area.y + 2. * (row_h + 16.);
         let row = |top| Rect::new(area.x + 20., y + top, area.w - 40., 25.);
-        let Some(path) = self.path.as_ref() else {
+        let Some(path) = self
+            .path
+            .as_ref()
+            .filter(|_| self.export || !needs_password)
+        else {
+            if super::privacy::can_restore(&ui.ctx.status) {
+                restore_link(ui, Rect::new(area.x, y, area.w, 36.));
+                return;
+            }
             ui.icon(
                 Rect::new(area.x + 7., y + 4., 17., 17.),
                 "lock",
@@ -349,7 +394,10 @@ impl Panel for Archive {
                 _ => {}
             },
             Input::Action(id) => match id.as_str() {
-                "backup.folder" => self.select(false)?,
+                "backup.folder" => {
+                    check_backup_access(ctx)?;
+                    self.select(false)?;
+                }
                 "backup.plain" => self.select(true)?,
                 "backup.run" => self.write(ctx)?,
                 "backup.cancel" => self.path = None,
@@ -392,6 +440,93 @@ impl Panel for Archive {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn controls(panel: &mut dyn Panel, ctx: &mut Ctx) -> Result<Surface> {
+        let mut surface = Surface::default();
+        let mut renderer =
+            plinth_render::Renderer::offscreen(588., 540., 1., theme::bg(), None, None)
+                .map_err(|e| anyhow!(e))?;
+        assert!(renderer.draw(|f| {
+            let area = f.bounds();
+            panel.draw(
+                &mut Ui {
+                    f,
+                    ctx,
+                    surface: &mut surface,
+                },
+                area,
+            );
+        }));
+        Ok(surface)
+    }
+
+    fn reachable(surface: &Surface, id: &str) -> bool {
+        let key = id.to_owned();
+        let Some(r) = surface.hits.rect_of(&key) else {
+            return false;
+        };
+        assert!(r.w >= 54. && r.h >= 28.);
+        assert_eq!(surface.hits.at(r.x + r.w / 2., r.y + r.h / 2.), Some(&key));
+        true
+    }
+
+    #[test]
+    fn local_mode_keeps_export_and_distinguishes_empty_vault_from_restore_form() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
+        let mut archive = Archive::default();
+        let mut cloud = super::super::cloud::Cloud::default();
+        for can_restore in [true, false] {
+            ctx.status = json!({"unlocked": true, "hasPassword": false, "canRestore": can_restore});
+            archive.enter(&mut ctx, Route::Settings)?;
+            let local = controls(&mut archive, &mut ctx)?;
+            assert!(reachable(&local, "prefs.privacy"));
+            assert_eq!(reachable(&local, "prefs.restore"), can_restore);
+            assert!(reachable(&local, "backup.plain"));
+            assert!(!reachable(&local, "backup.folder"));
+            cloud.enter(&mut ctx, Route::Settings)?;
+            let remote = controls(&mut cloud, &mut ctx)?;
+            assert!(remote.tabs.is_empty());
+            assert!(reachable(&remote, "prefs.privacy"));
+            assert_eq!(reachable(&remote, "prefs.restore"), can_restore);
+            for id in ["s3.now", "s3.verify", "s3.save", "s3.connect"] {
+                assert!(!reachable(&remote, id));
+            }
+        }
+
+        ctx.status = json!({"hasPassword": false, "exists": false});
+        archive.enter(&mut ctx, Route::Bootstrap)?;
+        let local = controls(&mut archive, &mut ctx)?;
+        assert!(reachable(&local, "backup.restore"));
+        assert!(!reachable(&local, "prefs.privacy"));
+        cloud.enter(&mut ctx, Route::Bootstrap)?;
+        let remote = controls(&mut cloud, &mut ctx)?;
+        assert!(reachable(&remote, "s3.connect"));
+        assert_eq!(remote.tabs.len(), 7);
+        Ok(())
+    }
+
+    #[test]
+    fn backup_rechecks_password_after_destination_selection() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut ctx = Ctx::new(root.path().join("synthetic"))?;
+        let target = root.path().join("sample.suileaf");
+        let mut archive = Archive {
+            path: Some(displayable(&target)?),
+            ..Default::default()
+        };
+        ctx.status = json!({"hasPassword": true, "autoOpen": true});
+        assert!(reachable(&controls(&mut archive, &mut ctx)?, "backup.run"));
+        ctx.status["hasPassword"] = false.into();
+        assert!(!reachable(&controls(&mut archive, &mut ctx)?, "backup.run"));
+        assert!(
+            archive
+                .event(&mut ctx, Input::Action("backup.run".into()))
+                .is_err()
+        );
+        assert!(!ctx.busy() && !target.exists());
+        Ok(())
+    }
 
     #[test]
     fn restore_authentication_modes_are_distinct() -> Result<()> {

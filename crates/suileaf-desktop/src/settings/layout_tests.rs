@@ -6,6 +6,7 @@ use plinth_render::Renderer;
 
 const MANAGE: &[&str] = &[
     "prefs.appearance",
+    "prefs.privacy",
     "prefs.cloud",
     "prefs.import",
     "prefs.backup",

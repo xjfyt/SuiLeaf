@@ -7,6 +7,7 @@ mod cloud;
 #[cfg(test)]
 mod layout_tests;
 mod migration;
+mod privacy;
 mod recovery;
 
 use crate::ui::*;
@@ -15,6 +16,7 @@ use appearance::Appearance;
 use archive::Archive;
 use cloud::Cloud;
 use migration::Migration;
+use privacy::Privacy;
 use recovery::Recovery;
 use winit::keyboard::{Key, NamedKey};
 
@@ -22,6 +24,7 @@ use winit::keyboard::{Key, NamedKey};
 enum Tab {
     #[default]
     Appearance,
+    Privacy,
     Cloud,
     Migration,
     Archive,
@@ -33,6 +36,7 @@ enum Tab {
 
 const MANAGE: &[(Tab, &str, &str)] = &[
     (Tab::Appearance, "prefs.appearance", "外观"),
+    (Tab::Privacy, "prefs.privacy", "隐私与解锁"),
     (Tab::Cloud, "prefs.cloud", "设备同步"),
     (Tab::Migration, "prefs.import", "导入"),
     (Tab::Archive, "prefs.backup", "备份与导出"),
@@ -63,6 +67,7 @@ impl Tab {
     fn icon(self) -> &'static str {
         match self {
             Self::Appearance => "appearance",
+            Self::Privacy => "shield",
             Self::Cloud | Self::RestoreCloud => "cloud",
             Self::Migration => "import",
             Self::Archive | Self::RestoreLocal => "backup",
@@ -105,10 +110,17 @@ fn sidebar(ui: &mut Ui<'_, '_>, r: Rect, current: Tab) {
     );
     let list = current.tabs();
     let step = ((r.h - 110.) / list.len() as f32).clamp(32., 41.);
+    let row = |i: usize| Rect::new(r.x + 9., r.y + 94. + step * i as f32, r.w - 18., step - 4.);
+    let selected = ui.surface.glide(0, row(current.index()));
+    ui.glass_selection(selected, theme::accent());
     for (i, &(tab, id, label)) in list.iter().enumerate() {
-        let cell = Rect::new(r.x + 9., r.y + 94. + step * i as f32, r.w - 18., step - 4.);
+        let cell = row(i);
         let selected = tab == current;
-        ui.pill(cell, id, "", selected);
+        if selected {
+            ui.hit(cell, id);
+        } else {
+            ui.pill(cell, id, "", false);
+        }
         let icon = Rect::new(cell.x + 12., cell.y + (cell.h - 19.) / 2., 19., 19.);
         let color = if selected || ui.hover(cell) {
             theme::accent()
@@ -138,6 +150,7 @@ fn back(ctx: &mut Ctx, bootstrap: bool) {
 pub struct Settings {
     tab: Tab,
     appearance: Appearance,
+    privacy: Privacy,
     cloud: Cloud,
     archive: Archive,
     migration: Migration,
@@ -148,6 +161,7 @@ impl Settings {
     fn active(&mut self) -> &mut dyn Panel {
         match self.tab {
             Tab::Appearance => &mut self.appearance,
+            Tab::Privacy => &mut self.privacy,
             Tab::Cloud | Tab::RestoreCloud => &mut self.cloud,
             Tab::Archive | Tab::RestoreLocal => &mut self.archive,
             Tab::Migration => &mut self.migration,
@@ -168,6 +182,7 @@ impl Settings {
     fn detail_open(&self) -> bool {
         match self.tab {
             Tab::Appearance | Tab::RestoreCloud | Tab::RestoreLocal => false,
+            Tab::Privacy => self.privacy.editing(),
             Tab::Archive => self.archive.has_destination(),
             Tab::Cloud => self.cloud.disconnecting(),
             Tab::Migration => self.migration.confirming(),
@@ -186,6 +201,10 @@ impl Settings {
 }
 
 impl Panel for Settings {
+    fn blur(&mut self) {
+        self.active().blur();
+    }
+
     fn enter(&mut self, ctx: &mut Ctx, route: Route) -> Result<()> {
         let tab = match route {
             Route::Trash => Tab::Trash,
@@ -212,6 +231,18 @@ impl Panel for Settings {
             return Ok(());
         }
         if let Input::Action(id) = &input {
+            if self.privacy.receiving() && id.starts_with("prefs.") {
+                self.privacy.blur();
+                bail!("请先离线保存恢复码，再确认已妥善保存");
+            }
+            if id == "prefs.restore" && matches!(self.tab, Tab::Privacy | Tab::Cloud | Tab::Archive)
+            {
+                if self.detail_open() || !privacy::can_restore(&ctx.status) {
+                    bail!("仅能从空白笔记库开始恢复");
+                }
+                self.select(ctx, Tab::Privacy)?;
+                return self.privacy.prepare_restore(ctx);
+            }
             if id == "prefs.lock" && !self.tab.bootstrap() {
                 ctx.go(Route::Lock);
                 return Ok(());
@@ -281,10 +312,15 @@ impl Panel for Settings {
             } else {
                 theme::ink()
             };
-            ui.icon(Rect::new(lock.x + 15., lock.y + 9., 18., 18.), "lock", ink);
+            let (icon, caption) = if ui.ctx.status["autoOpen"] == true {
+                ("eye-off", "遮挡")
+            } else {
+                ("lock", "锁定")
+            };
+            ui.icon(Rect::new(lock.x + 15., lock.y + 9., 18., 18.), icon, ink);
             ui.label(
                 Rect::new(lock.x + 39., lock.y, 36., lock.h),
-                "锁定",
+                caption,
                 14.,
                 ink,
             );
@@ -348,6 +384,7 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut ctx = Ctx::new(root.path().join("synthetic"))?;
         let mut settings = Settings::default();
+        ctx.status["hasPassword"] = json!(true);
         settings.enter(&mut ctx, Route::Settings)?;
         compact_controls(
             &mut settings,
@@ -431,10 +468,13 @@ mod tests {
         let root = tempfile::tempdir()?;
         let mut ctx = Ctx::new(root.path().join("synthetic"))?;
         ctx.return_note = Some("source".into());
+        ctx.status["hasPassword"] = json!(true);
         let mut settings = Settings::default();
         settings.enter(&mut ctx, Route::Settings)?;
         settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
         assert!(settings.tab == Tab::Appearance);
+        settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
+        assert!(settings.tab == Tab::Privacy);
         settings.event(&mut ctx, key(NamedKey::ArrowDown))?;
         assert!(settings.tab == Tab::Cloud);
         ctx.set("s3.secret", "test-only");
@@ -445,7 +485,7 @@ mod tests {
         assert!(!ctx.form.active() && ctx.next.is_none());
         assert_eq!(ctx.field("s3.secret"), "test-only");
         settings.event(&mut ctx, key(NamedKey::ArrowUp))?;
-        assert!(settings.tab == Tab::Appearance && ctx.field("s3.secret").is_empty());
+        assert!(settings.tab == Tab::Privacy && ctx.field("s3.secret").is_empty());
         settings.event(&mut ctx, key(NamedKey::Escape))?;
         assert_eq!(ctx.next.take(), Some(Route::Note("source".into())));
         settings.event(&mut ctx, Input::Action("prefs.close".into()))?;

@@ -119,6 +119,14 @@ enum Operation {
 }
 
 impl Panel for Notes {
+    fn sensitive(&self) -> bool {
+        self.locked()
+            || matches!(
+                self.drawer,
+                Drawer::Protect | Drawer::ProtectCopy | Drawer::Unprotect
+            )
+    }
+
     fn blur(&mut self) {
         self.dragging = false;
         self.composing = false;

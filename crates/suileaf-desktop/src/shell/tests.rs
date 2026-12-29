@@ -96,7 +96,7 @@ fn click(shell: &mut Shell, id: &str) -> Result<()> {
 #[test]
 fn simulated_journal_session_preserves_entries_and_stops_dispatch_when_locked() -> Result<()> {
     let temp = tempfile::tempdir()?;
-    let mut shell = Shell::new(Ctx::new(temp.path().join("vault"))?)?;
+    let mut shell = Shell::locked(Ctx::new(temp.path().join("vault"))?)?;
     snapshot(&mut shell, "setup")?;
     assert_eq!(shell.surface.tabs, ["vault-password"]);
     click(&mut shell, "vault-check-password")?;
@@ -340,5 +340,118 @@ fn notebook_to_three_documents_and_icon_picker_keeps_navigation_and_focus() -> R
     shell.focus(true);
     shell.lock();
     assert_eq!(shell.route, Route::Lock);
+    Ok(())
+}
+
+#[test]
+fn first_run_and_relaunch_are_direct_until_password_is_selected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let new = || Shell::new(Ctx::new(dir.path().join("vault"))?);
+    let mut app = new()?;
+    settle(&mut app)?;
+    assert_eq!(app.route, Route::Today);
+    assert!(app.ctx.status["autoOpen"] == true && app.ctx.status["hasPassword"] == false);
+    assert!(!app.ctx.form.active());
+    snapshot(&mut app, "start-direct")?;
+    app.dispatch(Input::Insert(SAMPLE.into()))?;
+    app.navigate(Route::Settings)?;
+    let id = app
+        .ctx
+        .return_note
+        .clone()
+        .context("自动保存后的文档标识缺失")?;
+    app.close()?;
+    drop(app);
+
+    let mut app = new()?;
+    settle(&mut app)?;
+    assert_eq!(app.route, Route::Today);
+    assert_eq!(app.ctx.open_note_id.as_ref(), Some(&id));
+    app.last_action = Instant::now() - IDLE - Duration::from_secs(1);
+    app.focus(false);
+    app.focus(true);
+    assert_eq!(app.route, Route::Today);
+    app.activity();
+    app.lock();
+    assert_eq!(app.route, Route::Lock);
+    snapshot(&mut app, "concealed")?;
+    click(&mut app, "vault-open-local")?;
+    settle(&mut app)?;
+    assert_eq!(app.route, Route::Today);
+    snapshot(&mut app, "after-local")?;
+    click(&mut app, "$settings")?;
+    snapshot(&mut app, "settings-direct")?;
+    click(&mut app, "prefs.privacy")?;
+    snapshot(&mut app, "privacy-options")?;
+    click(&mut app, "privacy.password")?;
+    snapshot(&mut app, "choose-password")?;
+    app.ctx.set("privacy.new", PASS);
+    app.ctx.set("privacy.again", PASS);
+    click(&mut app, "privacy.submit")?;
+    settle(&mut app)?;
+    assert_eq!(app.ctx.status["autoOpen"], false);
+    assert_eq!(app.ctx.status["hasPassword"], true);
+    assert!(app.ctx.status.get("recoveryCode").is_none());
+    app.dispatch(Input::Action("privacy.saved".into()))?;
+    app.close()?;
+    drop(app);
+
+    let mut secured = new()?;
+    settle(&mut secured)?;
+    assert_eq!(secured.route, Route::Lock);
+    assert_eq!(secured.ctx.status["unlocked"], false);
+    assert!(
+        secured
+            .dispatch(Input::Action("vault-open-local".into()))
+            .is_err()
+    );
+    assert!(!secured.ctx.busy());
+    assert!(secured.ctx.call(json!({"op":"get","id":id})).is_err());
+    snapshot(&mut secured, "password-required")?;
+    secured.dispatch(Input::Insert(PASS.into()))?;
+    enter(&mut secured)?;
+    settle(&mut secured)?;
+    assert_eq!(secured.route, Route::Today);
+    assert_eq!(secured.ctx.open_note_id.as_ref(), Some(&id));
+    assert_eq!(
+        secured.ctx.call(json!({"op":"get","id":id}))?["body"],
+        SAMPLE
+    );
+    secured.close()?;
+    Ok(())
+}
+
+#[test]
+fn empty_automatic_vault_can_enter_restore_and_cancel_back_to_writing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut app = Shell::new(Ctx::new(dir.path().join("vault"))?)?;
+    settle(&mut app)?;
+    app.navigate(Route::Settings)?;
+    app.dispatch(Input::Action("prefs.backup".into()))?;
+    app.dispatch(Input::Action("prefs.restore".into()))?;
+    settle(&mut app)?;
+    assert_eq!(app.route, Route::Bootstrap);
+    assert_eq!(app.ctx.status["unlocked"], false);
+    app.dispatch(Input::Action("prefs.back".into()))?;
+    settle(&mut app)?;
+    assert_eq!(app.route, Route::Today);
+    assert!(app.ctx.status["unlocked"] == true && app.ctx.status["canRestore"] == true);
+    app.close()?;
+    Ok(())
+}
+
+#[test]
+fn settings_do_not_reuse_an_expired_session_after_an_async_operation() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let mut shell = Shell::new(Ctx::new(temp.path().join("vault"))?)?;
+    settle(&mut shell)?;
+    shell.navigate(Route::Settings)?;
+    shell.ctx.set("privacy.current", PASS);
+    shell.ctx.start("unexpected-close", json!({"op":"lock"}))?;
+    assert!(settle(&mut shell).is_err());
+    assert_eq!(shell.route, Route::Lock);
+    assert_eq!(shell.ctx.field("privacy.current"), "");
+    assert_eq!(shell.ctx.status["unlocked"], false);
+    assert!(shell.ctx.return_note.is_none());
     Ok(())
 }

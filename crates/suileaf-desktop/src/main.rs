@@ -4,6 +4,8 @@
 )]
 //! 岁笺 Windows、macOS 与 Linux 共用的 CPUI 桌面宿主。
 mod context;
+mod credentials;
+mod device_auth;
 mod editor;
 mod emoji;
 mod form;
@@ -175,6 +177,18 @@ impl View {
         dragging: &mut bool,
     ) -> Result<()> {
         let scale = self.window.scale_factor();
+        // 即使按下按钮启动了后台任务，也要让材质回弹。
+        if matches!(
+            event,
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Released,
+                ..
+            }
+        ) {
+            shell.surface.release_feedback();
+            shell.ctx.redraw();
+        }
         match event {
             WindowEvent::RedrawRequested => self.paint(shell),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
@@ -191,6 +205,9 @@ impl View {
             }
             WindowEvent::Occluded(occluded) => {
                 self.occluded = occluded;
+                if occluded {
+                    shell.surface.clear_feedback();
+                }
                 self.renderer.set_occluded(occluded);
                 #[cfg(target_os = "macos")]
                 if occluded {

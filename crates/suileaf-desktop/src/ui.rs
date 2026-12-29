@@ -1,5 +1,7 @@
 //! 面板约定、共享绘制和输入事件。坐标一律使用逻辑像素。
 mod material;
+mod motion;
+mod reflection;
 
 pub use crate::context::Ctx;
 pub use anyhow::{Context, Result, anyhow, bail};
@@ -80,6 +82,11 @@ pub trait Panel {
 
     fn sidebar_changed(&mut self, _ctx: &mut Ctx) {}
 
+    // 本机免密不应延长单篇密码的有效期。
+    fn sensitive(&self) -> bool {
+        false
+    }
+
     fn enter(&mut self, _ctx: &mut Ctx, _route: Route) -> Result<()> {
         Ok(())
     }
@@ -110,17 +117,23 @@ pub struct Surface {
     pub interactive: bool,
     pub next_frame: Option<Instant>,
     pub hover_since: Option<Instant>,
-    pub(crate) selection: Option<(f32, f32, Instant)>,
+    pub(crate) motion: motion::Motion,
 }
 
 impl Surface {
     pub fn reset(&mut self) {
+        self.reset_hits();
+        self.next_frame = None;
+        self.motion.next_frame();
+    }
+
+    /// 弹出层接管输入，保留下层已安排的重绘截止时间。
+    pub fn reset_hits(&mut self) {
         self.hits.clear();
         self.tabs.clear();
         self.ime = None;
         self.text_area = None;
         self.tooltip = None;
-        self.next_frame = None;
     }
 
     pub fn schedule(&mut self, at: Instant) {
@@ -144,25 +157,6 @@ impl Surface {
             self.schedule(Instant::now() + Duration::from_millis(16));
         }
         1. - (1. - t).powi(3)
-    }
-
-    pub fn selection_top(&mut self, target: f32) -> f32 {
-        let (from, to, start) = *self
-            .selection
-            .get_or_insert((target, target, Instant::now()));
-        if from == target && to == target {
-            return target;
-        }
-        let t = self.progress(start, 175.);
-        let current = from + (to - from) * t;
-        if to != target {
-            self.selection = Some((current, target, Instant::now()));
-            if self.reduced_motion || !self.interactive {
-                return target;
-            }
-            self.schedule(Instant::now() + Duration::from_millis(16));
-        }
-        current
     }
 
     pub fn over_text(&self, position: Option<(f32, f32)>) -> bool {
@@ -283,6 +277,8 @@ impl Ui<'_, '_> {
             x_height: m.x_height,
             cap_height: m.cap_height,
         };
+        let hit = r;
+        let r = self.press_transform(r);
         self.control_face(r, primary);
         let fg = if primary { WHITE } else { crate::theme::ink() };
         let root = hstack()
@@ -300,8 +296,8 @@ impl Ui<'_, '_> {
             root,
             FrameInput::pointer(self.surface.pointer),
         );
-        for (bounds, name) in hits.into_entries() {
-            self.surface.hits.push(bounds.intersect(r), name);
+        for (_, name) in hits.into_entries() {
+            self.surface.hits.push(hit.intersect(self.f.bounds()), name);
         }
     }
 
@@ -325,15 +321,23 @@ impl Ui<'_, '_> {
     pub fn logo(&mut self, r: Rect, color: Color) {
         let x = |v: f32| r.x + v * r.w / 32.;
         let y = |v: f32| r.y + v * r.h / 32.;
-        let mut leaf = Path::new();
-        leaf.move_to(x(29.), y(2.))
-            .cubic_to(x(21.), y(7.), x(1.), y(4.), x(5.), y(23.))
-            .quad_to(x(14.), y(12.5), x(23.), y(10.))
-            .quad_to(x(13.), y(16.), x(7.), y(26.))
-            .cubic_to(x(28.), y(31.), x(29.), y(11.), x(29.), y(2.))
+        let mut pen = Path::new();
+        pen.move_to(x(23.), y(2.))
+            .cubic_to(x(27.), y(-1.), x(33.), y(5.), x(30.), y(9.))
+            .line_to(x(13.), y(25.))
+            .line_to(x(7.), y(19.))
             .close();
-        self.f.fill_path(&leaf, FillRule::NonZero, color, r);
-        self.f
-            .line((x(2.), y(30.)), (x(7.2), y(22.)), r.w * 0.065, color, r);
+        pen.move_to(x(5.7), y(20.4))
+            .line_to(x(11.6), y(26.3))
+            .line_to(x(2.), y(29.8))
+            .close();
+        self.f.fill_path(&pen, FillRule::NonZero, color, r);
+        for (left, top, alpha) in [(1., 1.8, 0.82), (16., 24.2, 0.72)] {
+            self.fill(
+                Rect::new(x(left), y(top), r.w * 15. / 32., r.h * 6. / 32.),
+                color.alpha(alpha),
+                r.h * 3. / 32.,
+            );
+        }
     }
 }
