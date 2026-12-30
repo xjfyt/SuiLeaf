@@ -129,8 +129,7 @@ impl View {
             } else {
                 macwindow::set_dark(&self.window, theme::dark());
             }
-            // winit 同时跟踪系统绿灯和快捷键触发的全屏。普通缩放仍需避开窗口按钮。
-            shell.surface.mac_fullscreen = self.window.fullscreen().is_some();
+            shell.surface.mac_fullscreen = macwindow::fullscreen(&self.window);
             shell.surface.reduced_motion = macwindow::reduced_motion();
             shell.surface.increased_contrast = macwindow::increased_contrast();
             shell.surface.reduced_transparency =
@@ -350,7 +349,7 @@ impl View {
                                 return shell.secondary(x, y);
                             }
                             #[cfg(target_os = "macos")]
-                            if y < 48.
+                            if y < navigation::MAC_TITLE_HEIGHT
                                 && !shell.transient()
                                 && shell.surface.hits.at(x, y).is_none()
                                 && macwindow::drag_titlebar(&self.window)

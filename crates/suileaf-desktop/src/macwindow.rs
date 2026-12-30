@@ -7,6 +7,7 @@ use winit::window::{Window, WindowAttributes};
 
 unsafe extern "C" {
     fn sl_install(view: *mut c_void);
+    fn sl_fullscreen(view: *mut c_void) -> bool;
     fn sl_set_dark(view: *mut c_void, dark: bool, follow_system: bool);
     fn sl_system_dark() -> bool;
     fn sl_sidebar(view: *mut c_void, x: f64, y: f64, width: f64, height: f64, radius: f64) -> bool;
@@ -40,6 +41,12 @@ fn with_view<T: Default>(window: &Window, f: impl FnOnce(*mut c_void) -> T) -> T
 pub fn install(window: &Window) {
     // SAFETY: winit 持有的 AppKit NSView 在同步调用期间有效。原生层不存储该指针。
     with_view(window, |view| unsafe { sl_install(view) });
+}
+
+/// 同步读取原生窗口的全屏位，普通的双击放大不隐藏红绿灯。
+pub fn fullscreen(window: &Window) -> bool {
+    // SAFETY: 只在借用期内读取当前 NSView 所属窗口的 styleMask。
+    with_view(window, |view| unsafe { sl_fullscreen(view) })
 }
 
 /// 手动选定的浅色或深色外观仅影响当前窗口，重复绘制不会重新设置系统材质。

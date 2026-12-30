@@ -127,8 +127,11 @@ fn fullscreen_toolbar_reclaims_the_window_control_area_and_restores_it_on_exit()
         if fullscreen {
             assert_eq!(rects[0].x - 7., SIDEBAR - rects[3].right());
             assert!(rects[0].w >= 44.);
+            assert!(rects[0].y <= 12.);
         } else if cfg!(target_os = "macos") {
             assert!(rects[0].x >= 90.);
+            assert_eq!(rects[0].h, 28.);
+            assert_eq!(rects[0].y + rects[0].h * 0.5, 20.);
         }
     }
     Ok(())

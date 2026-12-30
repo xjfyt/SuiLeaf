@@ -2,7 +2,7 @@
 
 > **对应代码** — [桌面入口](../../../crates/suileaf-desktop/src/main.rs)、[会话与导航](../../../crates/suileaf-desktop/src/shell.rs)、[核心服务调用](../../../crates/suileaf-desktop/src/context.rs)
 > **维护提示** — 桌面快捷键、存储目录、锁定行为、同步触发方式和平台依赖变更时更新。
-> **最后验证** — 2026-12-29（核对源码和测试用例，平台运行结果另记）
+> **最后验证** — 2026-12-30（macOS 隔离库与原生窗口全屏切换）
 
 ## 一、启动与存储
 
@@ -33,7 +33,7 @@ cargo run -p suileaf-desktop
 5. 在设置中主动锁定，或按主修饰键加 L。免密模式可直接继续，临时遮挡无法阻止拥有系统账户的人阅读。需要验证身份或正在查看敏感内容时，闲置十分钟会触发锁定。长操作期间先遮挡，完成后再处理锁定。
 6. 离开编辑页会检查保存结果。若表单未提交或写入失败，程序保留草稿并遮挡页面，此时库仍在进程内打开。返回后处理未保存的内容，再执行锁定。应用异常终止会丢失尚未提交给存储层的输入。
 
-在 macOS 上，普通窗口的工具栏为系统窗口按钮留出空间，进入全屏后四个操作按钮使用整行宽度。失去焦点时仅用不透明背景遮住笔记。返回后先核对锁定状态，再显示当前页，期间不显示启动图标。
+在 macOS 上，普通窗口采用紧凑标题栏，导航按钮与系统窗口按钮对齐。全屏时移除原生工具栏占位，四个操作按钮铺满侧栏首行。退出全屏后恢复窗口按钮。失去焦点时仅用不透明背景遮住笔记。返回后先核对锁定状态，再显示当前页，期间不显示启动图标。
 
 Mac 的[本机凭据](../../../crates/suileaf-desktop/src/device_auth/touch.swift)使用 [Secure Enclave](https://developer.apple.com/documentation/cryptokit/secureenclave/p256/keyagreement/privatekey) 和钥匙串。[Windows 实现](../../../crates/suileaf-desktop/src/device_auth/windows.rs)在[系统验证窗口](https://learn.microsoft.com/en-us/windows/win32/api/userconsentverifierinterop/nf-userconsentverifierinterop-iuserconsentverifierinterop-requestverificationforwindowasync)确认后读取当前登录账户的 DPAPI 凭据。Windows Hello 控制应用内操作，无法防范同一系统用户下运行的恶意程序。
 

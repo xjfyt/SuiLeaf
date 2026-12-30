@@ -4,13 +4,15 @@ use plinth_render::{ColorStop, Corners, GradientShape};
 
 pub const SIDEBAR: f32 = 213.;
 pub const RADIUS: f32 = 23.;
+pub const MAC_TITLE_HEIGHT: f32 = 40.;
 
 pub fn sidebar_rect(area: Rect) -> Rect {
+    let top = if cfg!(target_os = "macos") { 4. } else { 7. };
     Rect::new(
         area.x + 7.,
-        area.y + 7.,
+        area.y + top,
         SIDEBAR - 7.,
-        (area.h - 14.).max(1.),
+        (area.h - top - 7.).max(1.),
     )
 }
 
@@ -105,10 +107,23 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: 
         36.
     };
     let span = count * width + 4.;
-    let bar = Rect::new(settings.right() - span, r.y + 1., span, 36.);
-    ui.glass(bar, 18.);
+    // 普通窗口与 AppKit 紧凑工具栏的红绿灯共用中线。全屏整行由画布接管。
+    let (top, height) = if ui.surface.mac_fullscreen {
+        (r.y + 4., 32.)
+    } else if apple {
+        ((MAC_TITLE_HEIGHT - 30.) * 0.5, 30.)
+    } else {
+        (r.y + 1., 36.)
+    };
+    let bar = Rect::new(settings.right() - span, top, span, height);
+    ui.glass(bar, height * 0.5);
     for (i, (id, icon, mac, other, enabled)) in slots.into_iter().enumerate() {
-        let rect = Rect::new(bar.x + 2. + i as f32 * width, bar.y + 1., width, 34.);
+        let rect = Rect::new(
+            bar.x + 2. + i as f32 * width,
+            bar.y + 1.,
+            width,
+            height - 2.,
+        );
         if enabled {
             ui.icon_button(rect, id, icon, if apple { mac } else { other });
         } else {
@@ -117,7 +132,12 @@ fn inside(ui: &mut Ui, r: Rect, route: &Route, tree: &mut SidebarTree, history: 
             ui.icon(glyph, icon, theme::muted().alpha(0.45));
         }
     }
-    tree.draw(ui, Rect::new(r.x, 52., r.w, settings.y - 59.), route);
+    let tree_top = bar.bottom() + if apple { 6. } else { 8. };
+    tree.draw(
+        ui,
+        Rect::new(r.x, tree_top, r.w, settings.y - tree_top - 7.),
+        route,
+    );
     ui.hit(settings, "$settings");
     let active = matches!(route, Route::Settings | Route::Conflicts | Route::Trash);
     let ink = if active {

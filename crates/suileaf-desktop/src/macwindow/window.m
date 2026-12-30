@@ -1,6 +1,7 @@
 // AppKit 只持有系统材质。正文、命中和选区均留在原始的 winit 视图上。
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #include <stdbool.h>
 #include <math.h>
 
@@ -80,6 +81,37 @@ bool sl_increased_contrast(void) {
     }
 }
 
+// 空的原生工具栏只负责普通窗口的红绿灯位置。进入全屏前必须拆下它，
+// 否则 AppKit 会为其另建一个跨越整个屏幕的空白工具栏，挡住画布和命中区。
+@interface SLCompactToolbar : NSToolbar
+- (void)enter:(NSNotification *)event;
+- (void)exit:(NSNotification *)event;
+@end
+
+@implementation SLCompactToolbar
+- (void)enter:(NSNotification *)event {
+    NSWindow *window = event.object;
+    if (window.toolbar == self) window.toolbar = nil;
+}
+- (void)exit:(NSNotification *)event {
+    NSWindow *window = event.object;
+    if (!window.toolbar) window.toolbar = self;
+    [window.contentView setNeedsDisplay:YES];
+}
+@end
+
+static char sl_toolbar_key;
+
+bool sl_fullscreen(void *raw) {
+    if (!raw || !NSThread.isMainThread) return false;
+    @try {
+        NSWindow *window = [(__bridge NSView *)raw window];
+        return (window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+    } @catch (NSException *exception) {
+        return false;
+    }
+}
+
 void sl_install(void *raw) {
     if (!raw || !NSThread.isMainThread) return;
     @try {
@@ -89,12 +121,17 @@ void sl_install(void *raw) {
         if (@available(macOS 11.0, *)) {
             // 交给系统布置原生按钮、圆角和全屏过渡。透明空工具栏其余位置允许点到 CPUI。
             window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
-            window.toolbarStyle = NSWindowToolbarStyleUnified;
-            if (!window.toolbar) {
-                NSToolbar *bar = [[NSToolbar alloc] initWithIdentifier:@"SuiLeafUnifiedTitlebar"];
+            window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
+            if (!window.toolbar && !objc_getAssociatedObject(window, &sl_toolbar_key)) {
+                SLCompactToolbar *bar = [[SLCompactToolbar alloc] initWithIdentifier:@"SuiLeafUnifiedTitlebar"];
                 bar.displayMode = NSToolbarDisplayModeIconOnly;
                 bar.allowsUserCustomization = NO;
-                window.toolbar = bar;
+                // 全屏期间由所属窗口持有，不替换 winit 的窗口代理，不与别的窗口共享状态。
+                objc_setAssociatedObject(window, &sl_toolbar_key, bar, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+                [center addObserver:bar selector:@selector(enter:) name:NSWindowWillEnterFullScreenNotification object:window];
+                [center addObserver:bar selector:@selector(exit:) name:NSWindowDidExitFullScreenNotification object:window];
+                if (!sl_fullscreen(raw)) window.toolbar = bar;
             }
         }
     } @catch (NSException *exception) {

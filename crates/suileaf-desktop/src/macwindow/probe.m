@@ -75,8 +75,16 @@ static void inspect(SLProbeWindow *window, CALayer *canvas) {
     NSRect bounds = view.bounds;
     assert(!window.visible);
     assert(window.firstResponder == view);
+    assert(!sl_fullscreen(raw));
     if (@available(macOS 11.0, *)) {
-        assert(window.toolbar);
+        NSToolbar *bar = window.toolbar;
+        assert(bar && window.toolbarStyle == NSWindowToolbarStyleUnifiedCompact);
+        NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+        [center postNotificationName:NSWindowWillEnterFullScreenNotification object:window];
+        assert(!window.toolbar);
+        [center postNotificationName:NSWindowDidExitFullScreenNotification object:window];
+        assert(window.toolbar == bar && window.toolbarStyle == NSWindowToolbarStyleUnifiedCompact);
+        [root layoutSubtreeIfNeeded];
     }
     for (NSUInteger i = 0; i < 3; ++i) {
         NSButton *button = [window standardWindowButton:i];
@@ -85,7 +93,7 @@ static void inspect(SLProbeWindow *window, CALayer *canvas) {
         NSPoint p = NSMakePoint(NSMidX(r), NSMidY(r));
         BOOL rtl = window.windowTitlebarLayoutDirection == NSUserInterfaceLayoutDirectionRightToLeft;
         assert((rtl ? NSWidth(bounds) - p.x : p.x) < 100);
-        assert((view.isFlipped ? p.y : NSHeight(bounds) - p.y) < 50);
+        assert((view.isFlipped ? p.y : NSHeight(bounds) - p.y) < 30);
         assert([root hitTest:[root convertPoint:p fromView:view]] == button);
     }
     // 离屏验证不会派发用户输入，缺少当前左键事件时不能触发拖动。
