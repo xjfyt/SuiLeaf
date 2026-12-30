@@ -124,13 +124,22 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: 离线编译与工作区测试
-        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        if: runner.os != 'Windows'
+        run: cargo test --workspace --frozen
+
+      - name: 在 Windows 离线编译与测试
+        if: runner.os == 'Windows'
+        shell: pwsh
         run: cargo test --workspace --frozen
 
       - name: 构建桌面预览包
-        if: inputs.package_all
-        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
-        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/package_desktop.py --offline
+        if: inputs.package_all && runner.os != 'Windows'
+        run: python3 scripts/package_desktop.py --offline
+
+      - name: 构建 Windows 预览包
+        if: inputs.package_all && runner.os == 'Windows'
+        shell: pwsh
+        run: python scripts/package_desktop.py --offline
 
       - name: 保存桌面归档和校验值
         if: inputs.package_all
