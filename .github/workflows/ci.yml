@@ -93,13 +93,19 @@ jobs:
           sudo apt-get update
           sudo apt-get install --no-install-recommends -y build-essential pkg-config perl libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-x11-0 fonts-noto-cjk fonts-noto-color-emoji
 
-      - name: 在 Windows 优先使用 Strawberry Perl
+      - name: 为 OpenSSL 选择原生 Perl 并验证构建模块
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          if (Test-Path -LiteralPath 'C:\Strawberry\perl\bin\perl.exe') {
-            'C:\Strawberry\perl\bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          $perl = 'C:\Strawberry\perl\bin\perl.exe'
+          if (-not (Test-Path -LiteralPath $perl)) {
+            choco install strawberryperl --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+          & $perl '-MIPC::Cmd' '-MLocale::Maketext::Simple' -e 'print $^X'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "OPENSSL_SRC_PERL=$perl" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          Split-Path -Parent $perl | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
 
       - name: 安装锁定工具链
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
@@ -114,19 +120,17 @@ jobs:
           fi
           cargo fetch --locked
 
+      - name: Rust 工作区格式检查
+        run: cargo fmt --all -- --check
+
       - name: 离线编译与工作区测试
-        run: |
-          cargo fmt --all -- --check
-          cargo test --workspace --frozen
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        run: cargo test --workspace --frozen
 
       - name: 构建桌面预览包
         if: inputs.package_all
-        run: |
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            python scripts/package_desktop.py --offline
-          else
-            python3 scripts/package_desktop.py --offline
-          fi
+        shell: ${{ runner.os == 'Windows' && 'pwsh' || 'bash' }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} scripts/package_desktop.py --offline
 
       - name: 保存桌面归档和校验值
         if: inputs.package_all

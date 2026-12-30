@@ -11,7 +11,7 @@
 | 目标 | 额外条件 | 主要入口 |
 | --- | --- | --- |
 | macOS | Xcode 命令行工具与 SDK，使用系统 CommonCrypto | [桌面宿主](../11-hosts/01-desktop/01-overview.md) |
-| Windows | 本机构建使用 Visual Studio C++ 桌面开发组件、MSVC 工具链、Windows SDK、Strawberry Perl。另可在本地 Linux 容器中构建 GNU 版 | [桌面宿主](../11-hosts/01-desktop/01-overview.md) · [Windows 交叉构建](02-windows-cross.md) |
+| Windows | 本机构建使用 Visual Studio C++ 桌面开发组件、MSVC 工具链、Windows SDK、Strawberry Perl。使用 PowerShell 构建，确认 `perl -MIPC::Cmd -MLocale::Maketext::Simple -e 1` 通过。安装了多个 Perl 时，可将 `OPENSSL_SRC_PERL` 指向 Strawberry Perl 的可执行文件。另可在本地 Linux 容器中构建 GNU 版 | [桌面宿主](../11-hosts/01-desktop/01-overview.md) · [Windows 交叉构建](02-windows-cross.md) |
 | Linux | C/C++ 工具链、Perl、pkg-config、fontconfig、Wayland、X11、xkbcommon 与中文字体 | [桌面宿主](../11-hosts/01-desktop/01-overview.md) |
 | iOS | macOS、Xcode 和对应 Apple Rust 目标 | [iOS 宿主](../11-hosts/02-ios/01-overview.md) |
 | Android | JDK、Android SDK、NDK 和对应 Android Rust 目标 | [Android 宿主](../11-hosts/03-android/01-overview.md) |
@@ -30,6 +30,8 @@ rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
 cargo fetch --locked
 cargo build --frozen -p suileaf-desktop -p suileaf-cli --bin suileaf --bin suileaf-cli
 ```
+
+单独验证组件时，从项目根目录运行 `cargo test --manifest-path third_party/plinth/Cargo.toml --workspace --locked`。子工作区的锁文件只用于组件测试。应用构建使用根目录的锁文件。`third_party/plinth/VERSION` 记录导入的上游版本，供翻译示例读取。SuiLeaf 版本由根清单管理。
 
 ## 二、统一验证
 
