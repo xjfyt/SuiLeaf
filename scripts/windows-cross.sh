@@ -54,7 +54,8 @@ fi
 [ "$profile" != prepare ] || exit 0
 
 # 共享 Linux 脚本的锁定、离线依赖目录，拒绝将工作区外的路径作为构建输出。
-for path in Cargo.toml Cargo.lock crates assets assets/emoji.tsv scripts scripts/desktop_icons.py \
+for path in Cargo.toml Cargo.lock crates third_party third_party/plinth third_party/plinth/Cargo.toml third_party/plinth/crates \
+    assets assets/emoji.tsv scripts scripts/desktop_icons.py \
     packaging packaging/assets packaging/assets/suileaf.svg target target/windows-cross target/container-vendor dist; do
     if [ -L "$path" ]; then
         echo "不支持符号链接路径 $path" >&2
@@ -92,6 +93,7 @@ docker run --rm --pull=never --network=none --cpus=2 --memory=5g --pids-limit=38
     --mount "type=bind,src=$root/Cargo.toml,dst=/work/Cargo.toml,readonly" \
     --mount "type=bind,src=$root/Cargo.lock,dst=/work/Cargo.lock,readonly" \
     --mount "type=bind,src=$root/crates,dst=/work/crates,readonly" \
+    --mount "type=bind,src=$root/third_party/plinth,dst=/work/third_party/plinth,readonly" \
     --mount "type=bind,src=$root/assets/emoji.tsv,dst=/work/assets/emoji.tsv,readonly" \
     --mount "type=bind,src=$root/scripts/desktop_icons.py,dst=/work/scripts/desktop_icons.py,readonly" \
     --mount "type=bind,src=$root/packaging/assets/suileaf.svg,dst=/work/packaging/assets/suileaf.svg,readonly" \

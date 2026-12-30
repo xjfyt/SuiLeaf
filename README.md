@@ -1,9 +1,11 @@
 # 岁笺 · SuiLeaf
 
 > **维护提示** — 产品入口、构建条件和验证状态发生变化时同步更新。
-> **最后验证** — 2026-12-29（初版实现，平台验证结果单独记录）
+> **最后验证** — 2026-12-30（预览版说明与构建依赖核对，平台验证结果单独记录）
 
 岁笺是一款本地优先的个人日记和 Markdown 笔记应用，支持在同一份日记旁记录收支，也能维护一张自定义月表。无需注册。不开启同步即可写作、查询和备份。没有 Web 客户端、AI 服务或协作服务器。
+
+[查看 SuiLeaf 公开预览版](https://github.com/xjfyt/SuiLeaf/releases)。请按系统和芯片架构选择文件，下载后核对 SHA-256。macOS 预览包采用临时签名，未经 Apple 公证。Windows 预览包未签名。首次试用请使用资料副本。
 
 ## 一、从一次记录开始
 
@@ -23,7 +25,7 @@
 
 ## 二、运行桌面端
 
-需要 Git、Rust 1.100.1、系统原生编译工具和对私有仓库 xjfyt/Folio 的读取权限。Cargo 从固定提交获取 CPUI、Markdown 和排版依赖。首次构建允许下载这些依赖。具体平台工具见[构建说明](docs/06-build/00-overview.md)。
+准备 Git、Rust 1.100.1、Python 3.9+ 和系统原生编译工具。从 0.1.1 起，CPUI、Markdown 和排版等十个组件的[可编辑源码](third_party/plinth/crates/)随仓库提供。构建无需另行克隆 Folio 或配置 GitHub 令牌。具体平台工具见[构建说明](docs/06-build/00-overview.md)。
 
 ```sh
 git clone https://github.com/xjfyt/SuiLeaf.git
@@ -41,3 +43,7 @@ cargo run --locked -p suileaf-desktop
 ## 三、参与开发
 
 从[架构与数据流](docs/01-overview/01-architecture.md)和[开发指引](AGENTS.md)开始。使用合成数据，避免将真实笔记、截图、日志、设备凭据和构建产物放入仓库。提交说明采用[中文事项格式](docs/00-doc-rules.md)，代码、对应测试和受影响文档一起维护。
+
+## 四、许可与源码
+
+SuiLeaf 采用 [GPL-3.0-or-later](LICENSE) 许可。上游项目及版权声明见 [NOTICE](NOTICE)。构建依赖由 [Cargo.lock](Cargo.lock) 锁定，本地组件源自 [Folio 的固定提交](https://github.com/xjfyt/Folio/tree/2842af6c902d2eae5ae17f980b5484eef1493dc6)，具体来源和第三方许可见[依赖说明](docs/07-inspired/01-sources.md)。

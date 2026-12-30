@@ -38,6 +38,16 @@ class DesktopPackages(unittest.TestCase):
         digest = hashlib.sha256(result.read_bytes()).hexdigest()
         self.assertEqual((result.parent / "SHA256SUMS.txt").read_text(encoding="ascii"),
                          f"{digest}  {result.name}\n")
+        prefix = "" if system == "macos" else "SuiLeaf/"
+        for name in ("LICENSE", "NOTICE"):
+            with self.subTest(system=system, notice=name):
+                if system == "linux":
+                    with tarfile.open(result, "r:gz") as bundle:
+                        data = bundle.extractfile(prefix + name).read()
+                else:
+                    with zipfile.ZipFile(result) as bundle:
+                        data = bundle.read(prefix + name)
+                self.assertEqual(data, (desktop.ROOT / name).read_bytes())
         return result
 
     def check_skill(self, read, name="SuiLeaf/"):
@@ -205,6 +215,8 @@ class DesktopPackages(unittest.TestCase):
         self.assertFalse((self.root / "windows/SHA256SUMS.txt").exists())
 
     def test_only_named_skill_files(self):
+        for name in ("LICENSE", "NOTICE"):
+            (self.root / name).write_bytes(b"synthetic notice")
         skill = self.root / "skills/suileaf"
         (skill / "agents").mkdir(parents=True)
         for name in ("SKILL.md", "agents/openai.yaml", "unrelated", "agents/unrelated"):

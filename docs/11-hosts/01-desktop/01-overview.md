@@ -2,11 +2,11 @@
 
 > **对应代码** — [桌面入口](../../../crates/suileaf-desktop/src/main.rs)、[会话与导航](../../../crates/suileaf-desktop/src/shell.rs)、[核心服务调用](../../../crates/suileaf-desktop/src/context.rs)
 > **维护提示** — 桌面快捷键、存储目录、锁定行为、同步触发方式和平台依赖变更时更新。
-> **最后验证** — 2026-12-30（macOS 隔离库与原生窗口全屏切换）
+> **最后验证** — 2026-12-30（macOS 隔离库与原生窗口全屏切换，本地组件路径核对）
 
 ## 一、启动与存储
 
-桌面端包含 Windows、macOS 和 Linux 共用的原生 Rust 程序 `suileaf`。窗口和输入使用 winit，界面由 Folio 的 CPUI 与 plinth-render 绘制。构建需要读取工作区中锁定的 Folio 私有 Git 修订。Linux 需要可用的图形会话和中文字体，例如 Noto Sans CJK SC。macOS 构建需要 Xcode 命令行工具。只有 macOS 目标编译 [AppKit 桥接层](../../../crates/suileaf-desktop/src/macwindow/window.m)。
+桌面端包含 Windows、macOS 和 Linux 共用的原生 Rust 程序 `suileaf`。窗口和输入使用 winit，界面由 CPUI 与 plinth-render 绘制。组件源码随仓库提供，详见[构建说明](../../06-build/00-overview.md)。Linux 需要可用的图形会话和中文字体，例如 Noto Sans CJK SC。macOS 构建需要 Xcode 命令行工具。只有 macOS 目标编译 [AppKit 桥接层](../../../crates/suileaf-desktop/src/macwindow/window.m)。
 
 从仓库根目录启动。开发时将 `SUILEAF_HOME` 指向隔离的绝对目录，程序在该位置下使用 `vault` 子目录。以下为 macOS 和 Linux 的临时目录示例。
 

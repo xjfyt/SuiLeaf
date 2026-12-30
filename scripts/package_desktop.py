@@ -206,9 +206,9 @@ def package(binary, cli, system, version, name, directory):
     output = directory / name
     output.mkdir(parents=True, exist_ok=False)
     app = desktop_layout(binary, cli, system, version, output)
-    extras = [TEMPLATES / "使用说明.txt"]
-    extras.extend(p for p in (ROOT / "LICENSE", ROOT / "NOTICE") if p.is_file())
+    extras = [TEMPLATES / "使用说明.txt", ROOT / "LICENSE", ROOT / "NOTICE"]
     for source in extras:
+        check_file(source)
         shutil.copy(source, output if system == "macos" else app)
 
     members = [app]

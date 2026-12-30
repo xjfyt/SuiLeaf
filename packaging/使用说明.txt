@@ -1,10 +1,12 @@
-SuiLeaf · 内部测试包
+SuiLeaf · 桌面预览版
 
-仅使用隔离的临时笔记库与合成记录。本包仅用于内部验证，macOS 采用临时签名，Windows 尚未签名。
-请从可信的构建环境取得归档和校验值，不要绕过设备安全策略。
+首次试用请使用资料副本，保留原始笔记和独立备份。
+请从项目发布页获取与系统和芯片架构匹配的文件，核对 SHA-256 后再打开。
+macOS 预览包采用临时签名，未经 Apple 公证。Windows 预览包未签名。请遵守设备安全策略。
+https://github.com/xjfyt/SuiLeaf/releases
 
 打开方式
-macOS     解压后打开 SuiLeaf.app
+macOS     解压 ZIP 后打开 SuiLeaf.app，或打开 DMG，将 SuiLeaf.app 拖入「应用程序」
 Windows   完整解压后双击 SuiLeaf.exe
 Linux     解压后进入 SuiLeaf 目录，运行 ./suileaf
 
@@ -24,3 +26,7 @@ macOS 工具在 SuiLeaf.app/Contents/Helpers/suileaf-cli，说明在 Contents/Re
 Windows 和 Linux 工具分别是 suileaf-cli.exe 与 suileaf-cli，说明在程序旁的 skills/suileaf/SKILL.md。
 添加 --help 可查看帮助。迁移前请退出桌面程序，先备份并使用离线副本预览，核对范围后再写入。
 不要向外部助手发送密码或恢复码。
+
+许可与源码
+SuiLeaf 采用 GPL-3.0-or-later 许可，详见 LICENSE 和 NOTICE。请从发布页获取对应版本的源码与构建说明。
+CPUI、Markdown 和排版等组件的源码位于同一版本源码包的 third_party/plinth/crates/ 目录。

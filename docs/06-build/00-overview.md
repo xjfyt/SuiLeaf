@@ -1,12 +1,12 @@
 # 构建、校验与桌面打包
 
 > **对应代码** — [Rust 工具链](../../rust-toolchain.toml)、[依赖表](../../Cargo.toml)、[打包脚本](../../scripts/package_desktop.py)、[持续集成](../../.github/workflows/ci.yml)
-> **维护提示** — 修改工具链、私有依赖、应用标识、打包清单或工作流权限时更新。
-> **最后验证** — 2026-12-29（合成程序验证三端桌面归档、命令行工具、Skill 清单和签名次序。实际构建与设备验证见进度记录）
+> **维护提示** — 修改工具链、依赖修订、应用标识、打包清单或工作流权限时更新。
+> **最后验证** — 2026-12-30（核对本地组件与持续集成范围。实际构建与设备验证见进度记录）
 
 ## 一、获取依赖
 
-从项目根目录执行命令。Rust 1.100.1 由 rustup 管理。开发机需要 Git、Python 3.9+、C 编译工具链，以及对本仓和 Folio 的只读访问权限。桌面绘制、排版和 Markdown 组件使用根清单指定的 Folio 修订。Git 通过本机已有的凭据助手读取私有仓，工作区设置了 `git-fetch-with-cli`。不要把访问令牌写进远程地址、配置文件或打包参数。
+从项目根目录执行命令。Rust 1.100.1 由 rustup 管理。开发机需要 Git、Python 3.9+ 和 C 编译工具链。从 0.1.1 起，十个 Plinth 组件随仓库提供。Cargo 按本地路径读取 [third_party/plinth/crates/](../../third_party/plinth/crates/)，可以直接修改和编译。克隆本仓或解压对应源码包后请保留这个目录，无需准备其他 Git 仓库或访问令牌。
 
 | 目标 | 额外条件 | 主要入口 |
 | --- | --- | --- |
@@ -23,7 +23,7 @@ sudo apt-get update
 sudo apt-get install -y build-essential pkg-config perl libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-noto-cjk
 ```
 
-Git 身份已配置后，预取锁定依赖，后续构建可断网。若依赖修订不可读，检查 Folio 的读取授权与网络。保留锁文件和已审核的版本号。
+联网预取锁定依赖后，后续构建可断网。若获取失败，检查 crates.io 的网络连接并核对锁文件。遇到本地路径缺失时，请检查源码包是否完整。
 
 ```sh
 rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
@@ -44,10 +44,10 @@ cargo test --workspace --frozen
 
 桌面归档单测检查三种目录结构、命令行工具、Skill 文件清单、中文文件名、图标容器、可执行位、校验值、签名失败和重复目标。它使用合成程序和模拟签名。真机需单独验证首次打开、中文输入、字体回退、锁定恢复及关闭后再启动。手机还应按各宿主文档执行 SDK 构建、签名和真机测试。
 
-准备 Linux ARM64 容器验证时，本机 Docker 须通过 Unix 套接字提供 Linux ARM64 引擎。首次联网获取工具镜像和依赖，其余测试与打包在断网容器中执行。可用下面的命令从相邻 Folio 仓库预取锁定修订，构建调试包。
+准备 Linux ARM64 容器验证时，本机 Docker 须通过 Unix 套接字提供 Linux ARM64 引擎。首次联网获取工具镜像和依赖，其余测试与打包在断网容器中执行。在仓库根目录执行以下命令，先用 `cargo fetch --locked` 预取依赖，再构建调试包。
 
 ```sh
-SUILEAF_FOLIO=../Folio scripts/linux-container.sh --fetch
+scripts/linux-container.sh --fetch
 scripts/linux-container.sh --debug
 ```
 
@@ -99,8 +99,8 @@ codesign --verify --strict --deep SuiLeaf.app
 ## 五、持续集成范围
 
 - 推送到主分支、向主分支提交 PR 或手动触发时，检查文档、脚本与 Rust 格式。推送和 PR 还校验提交说明。
-- PR 和非主分支手动任务不读取 Folio 凭据。受信的主分支推送和手动任务使用 `FOLIO_READ_TOKEN`。只授予读取 Folio 仓库内容的最小权限。未配置时任务摘要明确标注跳过编译、测试与打包。
-- 已配置凭据时，主分支默认在 Linux 做工作区测试。手动启用 `package_all` 可在三种桌面系统上分别测试和打包，内部归档保留三天。私有凭据仅在预取步骤提供给对应地址的 Git 请求，编译时离线。
-- 工作流只读代码，禁止自动发布或打标签。内部包、系统签名、公证、真机与升级验收分开记录。移动构建遵循各宿主文档，桌面任务不代表手机构建通过。
+- PR 和非主分支手动任务仅执行源码检查。主分支推送和主分支手动任务默认在 Linux 运行工作区测试。构建任务直接使用仓库中的 Plinth 组件，预取其余锁定依赖后离线编译，无需跨仓凭据。
+- 在主分支手动启用 `package_all` 时，Linux、macOS 和 Windows 分别执行测试和打包。工作流保留归档与校验文件三天。
+- 工作流只读代码，不自动打标签或发布。核验文件和校验值后，按授权手动发布。构建、系统签名、公证、真机与升级验收分开记录。移动端按各宿主文档独立验证。
 
 工作流的权限和第三方动作固定版本参考 [GitHub Actions 安全使用说明](https://docs.github.com/en/actions/reference/security/secure-use)。

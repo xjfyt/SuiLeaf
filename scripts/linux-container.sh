@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 在本机 Linux 容器中离线验证。只读挂载代码和锁定依赖，不挂主目录、Git 配置或 Docker 套接字。
-# 首次运行前执行 cargo fetch --locked；也可先用 --fetch 通过本机 Folio 解析依赖。
+# 首次运行前执行 --fetch，在宿主预取 Cargo.lock 锁定的依赖。
 set -euo pipefail
 umask 077
 root="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -48,33 +48,28 @@ DOCKERFILE
 case "$action" in
   --help|-h)
     echo 'scripts/linux-container.sh [--image-only|--fetch|--vendor-only|--debug|--release]'
-    echo '首次准备时指定 SUILEAF_FOLIO=/本地/Folio scripts/linux-container.sh --fetch'
+    echo '首次准备时执行 scripts/linux-container.sh --fetch'
     echo '项目测试与打包容器不联网。默认测试后生成调试包。'
     exit 0 ;;
   --image-only) local_engine; build_tools; exit 0 ;;
-  --fetch)
-    folio="$(cd "${SUILEAF_FOLIO:-../Folio}" && pwd -P)"
-    git -C "$folio" rev-parse --is-inside-work-tree >/dev/null
-    # 仅此命令在宿主下载 crates.io 依赖。私有仓固定重定向至本地 Git。
-    uri="$(python3 -c 'import pathlib,sys;print(pathlib.Path(sys.argv[1]).as_uri())' "$folio")"
-    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$uri.insteadOf" \
-      GIT_CONFIG_VALUE_0=https://github.com/xjfyt/Folio.git \
-      GIT_ALLOW_PROTOCOL=file GIT_TERMINAL_PROMPT=0 CARGO_NET_GIT_FETCH_WITH_CLI=true \
-      cargo fetch --locked
-    exit 0 ;;
-  --vendor-only|--debug|--release) ;;
+  --fetch|--vendor-only|--debug|--release) ;;
   *) echo "未知选项，请使用 --help" >&2; exit 2 ;;
 esac
 
-inputs=(Cargo.toml Cargo.lock crates assets/emoji.tsv packaging scripts/package_desktop.py scripts/desktop_icons.py
+inputs=(Cargo.toml Cargo.lock crates third_party/plinth assets/emoji.tsv packaging scripts/package_desktop.py scripts/desktop_icons.py
         skills/suileaf/SKILL.md skills/suileaf/agents/openai.yaml LICENSE NOTICE)
-for path in "${inputs[@]}" assets scripts skills skills/suileaf skills/suileaf/agents target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
+for path in third_party "${inputs[@]}" third_party/plinth/{Cargo.toml,crates} assets scripts skills skills/suileaf skills/suileaf/agents target "$vendor" "$vendor"/{snapshot.lock,config.toml,crates,ready} dist; do
   if [[ -L "$path" ]]; then echo "不支持符号链接路径 $path" >&2; exit 1; fi
 done
+if [[ ! -f third_party/plinth/Cargo.toml || ! -d third_party/plinth/crates ]]; then
+  echo '缺少本仓 third_party/plinth 组件工作区。' >&2
+  exit 1
+fi
 if [[ ! -f Cargo.lock ]]; then
   echo '需要本仓 Cargo.lock，target 和离线缓存必须是本地普通目录。' >&2
   exit 1
 fi
+if [[ "$action" == --fetch ]]; then exec cargo fetch --locked; fi
 mkdir -p target
 if [[ ! -e "$vendor" ]]; then
   # 独占目录，最后写入完成标记。缓存不完整时保留现场，由调用方另存后重试。

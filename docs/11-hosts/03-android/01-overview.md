@@ -2,13 +2,13 @@
 
 > **对应代码** — [Android 工程](../../../mobile/android/) · [主窗口](../../../mobile/android/app/src/main/java/app/suileaf/MainActivity.kt) · [本机解锁](../../../mobile/android/app/src/main/java/app/suileaf/DeviceKey.kt) · [Rust 桥接](../../../crates/suileaf-bridge/)
 > **维护提示** — 调整最低系统版本、Gradle、JNI、权限、锁定、导入导出范围或生命周期时同步更新。
-> **最后验证** — 2026-12-29（ARM64 调试包、113 项 JVM 单元测试、调试签名与 16 KiB 页对齐检查通过，未运行模拟器或真机）
+> **最后验证** — 2026-12-30（核对本地组件路径。此前 ARM64 调试包、113 项 JVM 测试、调试签名与 16 KiB 页对齐检查通过，未运行模拟器或真机）
 
 ## 一、安装条件与本地构建
 
 客户端包名为 `app.suileaf`，支持 Android 11 起的 arm64-v8a 设备。界面使用 Android View 与 Kotlin，编辑区使用输入法原生协议。桌面启动图标显示为 `SuiLeaf`。所有笔记业务请求在单个后台线程中调用 Rust 动态库 `libsuileaf_bridge.so`。客户端不依赖 WebView。
 
-在 macOS 或 Linux 安装 JDK 17、Android SDK 36、Build Tools 35.0.0 和 Android NDK r27c，配置 `JAVA_HOME`、`ANDROID_HOME` 与 `ANDROID_NDK_HOME`。NDK 默认从 SDK 的 `ndk/27.2.12479018` 读取。准备仓库指定版本的 Rust、Perl、Make、Clang 和 Folio 私有依赖的只读访问。Gradle Wrapper 使用 [Gradle 8.14.3](https://github.com/gradle/gradle/tree/v8.14.3/gradle/wrapper) 与发行包校验值，Android Gradle Plugin 采用 [8.10.1](https://developer.android.com/build/releases/past-releases/agp-8-10-0-release-notes)，Kotlin 采用 2.1.21。
+在 macOS 或 Linux 安装 JDK 17、Android SDK 36、Build Tools 35.0.0 和 Android NDK r27c，配置 `JAVA_HOME`、`ANDROID_HOME` 与 `ANDROID_NDK_HOME`。NDK 默认从 SDK 的 `ndk/27.2.12479018` 读取。准备仓库指定版本的 Rust、Perl、Make 和 Clang。Rust 桥接层直接使用仓库内的 Markdown 组件，首次构建需联网预取其余依赖。Gradle Wrapper 使用 [Gradle 8.14.3](https://github.com/gradle/gradle/tree/v8.14.3/gradle/wrapper) 与发行包校验值，Android Gradle Plugin 采用 [8.10.1](https://developer.android.com/build/releases/past-releases/agp-8-10-0-release-notes)，Kotlin 采用 2.1.21。
 
 在仓库根目录执行下列命令。首次构建需联网获取依赖。
 

@@ -2,13 +2,13 @@
 
 > **对应代码** — [交叉构建脚本](../../scripts/windows-cross.sh)、[离线依赖准备](../../scripts/linux-container.sh)、[桌面打包](../../scripts/package_desktop.py)
 > **维护提示** — Rust 工具链、容器镜像、依赖缓存、目标架构或归档清单变更时复核。
-> **最后验证** — 2026-12-29（模拟 Docker 和 Cargo 验证两个程序及 Skill 的归档清单。实际交叉构建见进度记录，未在 Windows 运行）
+> **最后验证** — 2026-12-30（核对依赖预取和容器挂载路径。实际交叉构建见进度记录，未在 Windows 运行）
 
 ## 一、准备本机环境
 
 在 macOS 或 Linux 开发机上安装 Git、Bash、Python 3.9+、Rust 1.100.1 和 Docker。使用本地 Unix 套接字连接 Linux 容器引擎。编译容器最多使用 2 个 CPU 和 5 GiB 内存。Windows 原生 MSVC 构建见[构建与打包](00-overview.md)。
 
-从仓库根目录运行下列命令。通过宿主机的 Git 凭据助手获取锁定的 Folio 修订。若已有包含该修订的本地 Folio 仓库，可以将第一步换成 `SUILEAF_FOLIO=../Folio scripts/linux-container.sh --fetch`。
+从仓库根目录运行下列命令。宿主机先预取锁定依赖，本地 Plinth 组件随源码提供。
 
 ```sh
 cargo fetch --locked
@@ -16,7 +16,7 @@ scripts/windows-cross.sh --prepare
 scripts/windows-cross.sh --debug
 ```
 
-`--prepare` 只准备工具镜像，首次构建也会自动执行。镜像含 Rust、Windows GNU 标准库、MinGW-w64、Python 3 和 NASM。准备工具和预取依赖需要联网。构建镜像时只传入 Dockerfile。实际编译使用断网容器，只读挂载工作区清单、锁文件、`crates/` 和离线依赖，不挂载主目录或 Git 凭据。
+`--prepare` 只准备工具镜像，首次构建也会自动执行。镜像含 Rust、Windows GNU 标准库、MinGW-w64、Python 3 和 NASM。准备工具和预取依赖需要联网。构建镜像时只传入 Dockerfile。实际编译使用断网容器，只读挂载工作区清单、锁文件、`crates/`、本仓的 Plinth 组件和离线依赖，不挂载主目录或 Git 凭据。
 
 容器还按文件只读挂载表情词表 `assets/emoji.tsv`、[图标生成器](../../scripts/desktop_icons.py)和[应用图标](../../packaging/assets/suileaf.svg)。脚本通过 `SUILEAF_ICON_PYTHON` 指定容器内的解释器，使用 `x86_64-w64-mingw32-windres` 将 ICO 编译成 COFF 资源。所有中间文件均写入 Cargo 的 `OUT_DIR`。
 
@@ -28,7 +28,7 @@ scripts/windows-cross.sh --debug
 | `--debug` 或省略参数 | 编译并链接 Windows x64 桌面程序和命令行工具，关闭调试符号与增量编译 | 生成带 `-debug` 后缀的开发包 |
 | `--release` | 使用 Cargo 的 release 配置编译并链接同一目标 | 生成未签名的优化包 |
 
-脚本调用 `scripts/linux-container.sh --vendor-only` 复用 `target/container-vendor/`。如果上次准备中断或锁文件已变更，先确认没有其他容器使用缓存，将旧目录另存到新位置，再预取依赖并重试。Docker 构建卷按仓库路径和用户隔离。缓存与卷含私有依赖和中间产物，均应留在本机。
+脚本调用 `scripts/linux-container.sh --vendor-only` 复用 `target/container-vendor/`。如果上次准备中断或锁文件已变更，先确认没有其他容器使用缓存，将旧目录另存到新位置，再预取依赖并重试。Docker 构建卷按仓库路径和用户隔离。缓存与卷含依赖源码和中间产物，均应留在本机。
 
 ## 三、核对交付物
 

@@ -1,19 +1,25 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["third_party/plinth"]
 default-members = ["crates/suileaf-desktop"]
 
-# The same reviewed revision supplies rendering and the Markdown source model.
+[workspace.package]
+version = "0.1.1"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/xjfyt/SuiLeaf"
+
+# Plinth sources and build resources are maintained in this repository.
 [workspace.dependencies]
-plinth-cpui = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-render = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-theme = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-richtext = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-markdown = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-syntax = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-typeset = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-core = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
-plinth-i18n = { git = "https://github.com/xjfyt/Folio.git", rev = "2842af6c902d2eae5ae17f980b5484eef1493dc6" }
+plinth-cpui = { path = "third_party/plinth/crates/plinth-cpui" }
+plinth-render = { path = "third_party/plinth/crates/plinth-render" }
+plinth-theme = { path = "third_party/plinth/crates/plinth-theme" }
+plinth-richtext = { path = "third_party/plinth/crates/plinth-richtext" }
+plinth-markdown = { path = "third_party/plinth/crates/plinth-markdown" }
+plinth-syntax = { path = "third_party/plinth/crates/plinth-syntax" }
+plinth-typeset = { path = "third_party/plinth/crates/plinth-typeset" }
+plinth-core = { path = "third_party/plinth/crates/plinth-core" }
+plinth-i18n = { path = "third_party/plinth/crates/plinth-i18n" }
 
 [profile.dev]
 debug = "line-tables-only"

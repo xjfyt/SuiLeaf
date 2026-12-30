@@ -95,6 +95,10 @@ esac
         self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
 
     def test_mount_only_required_assets_read_only(self):
+        plinth = self.root / "third_party/plinth"
+        (plinth / "crates").mkdir(parents=True)
+        (plinth / "Cargo.toml").touch()
+        (plinth.parent / "unrelated.txt").touch()
         assets = self.root / "assets"
         assets.mkdir()
         catalog = assets / "emoji.tsv"
@@ -111,6 +115,9 @@ esac
         args = (self.root / "arguments").read_text(encoding="utf-8").splitlines()
         self.assertIn("SUILEAF_ICON_PYTHON=python3", args)
         self.assertIn("WINDRES=x86_64-w64-mingw32-windres", args)
+        self.assertEqual([arg for arg in args if "/work/third_party" in arg], [
+            f"type=bind,src={plinth.resolve()},dst=/work/third_party/plinth,readonly"
+        ])
         self.assertCountEqual([arg for arg in args if any(
             path in arg for path in ("/work/assets", "/work/packaging", "/work/scripts")
         )], [
@@ -125,7 +132,7 @@ esac
         (scripts / "desktop_icons.py").write_text(
             'def make_icon(source, dest): dest.write_bytes(b"icon")\n', encoding="utf-8"
         )
-        for name in ("assets/emoji.tsv", "packaging/assets/suileaf.svg", "packaging/使用说明.txt",
+        for name in ("LICENSE", "NOTICE", "assets/emoji.tsv", "packaging/assets/suileaf.svg", "packaging/使用说明.txt",
                      "skills/suileaf/SKILL.md", "skills/suileaf/agents/openai.yaml"):
             item = self.root / name
             item.parent.mkdir(exist_ok=True, parents=True)
@@ -148,6 +155,8 @@ echo '{"packages":[{"name":"suileaf-desktop","version":"1.2.3"}]}'
         with zipfile.ZipFile(archive) as bundle:
             self.assertEqual(bundle.read("SuiLeaf/SuiLeaf.exe"), b"desktop")
             self.assertEqual(bundle.read("SuiLeaf/suileaf-cli.exe"), b"helper")
+            self.assertEqual(bundle.read("SuiLeaf/LICENSE"), b"sample")
+            self.assertEqual(bundle.read("SuiLeaf/NOTICE"), b"sample")
             self.assertEqual(bundle.read("SuiLeaf/skills/suileaf/SKILL.md"), b"sample")
             self.assertEqual(bundle.read("SuiLeaf/skills/suileaf/agents/openai.yaml"), b"sample")
 
@@ -157,6 +166,19 @@ echo '{"packages":[{"name":"suileaf-desktop","version":"1.2.3"}]}'
                 source = self.root / path
                 source.parent.mkdir(parents=True, exist_ok=True)
                 source.symlink_to(self.script)
+                result = self.invoke("--check")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"符号链接路径 {path}", result.stderr)
+                self.assertNotIn("run ", self.calls.read_text(encoding="utf-8"))
+                source.unlink()
+
+    def test_refuse_linked_components(self):
+        for path in ("third_party", "third_party/plinth", "third_party/plinth/crates",
+                     "third_party/plinth/Cargo.toml"):
+            with self.subTest(path=path):
+                source = self.root / path
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.symlink_to(self.root.parent)
                 result = self.invoke("--check")
                 self.assertEqual(result.returncode, 1)
                 self.assertIn(f"符号链接路径 {path}", result.stderr)

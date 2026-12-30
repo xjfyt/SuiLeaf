@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       package_all:
-        description: 三桌面端测试并生成内部包
+        description: 测试并打包 Linux、macOS 和 Windows 桌面版
         type: boolean
         default: false
 
@@ -27,8 +27,6 @@ jobs:
   source:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
-    outputs:
-      build: ${{ steps.scope.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,26 +62,13 @@ jobs:
           git ls-files -z -- 'crates/*.rs' |
           xargs -0 -r rustfmt +1.100.1 --check --edition 2024 --config skip_children=true
 
-      - name: 明确无需私有仓库的验证范围
+      - name: 说明源码检查范围
         if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
-        run: echo '本次仅检查源码、脚本和文档。未读取 Folio 凭据，未编译桌面端。' >> "$GITHUB_STEP_SUMMARY"
-
-      - name: 核对受信分支的私有依赖权限
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        id: scope
-        env:
-          CAN_FETCH: ${{ secrets.FOLIO_READ_TOKEN != '' }}
-        run: |
-          echo "build=$CAN_FETCH" >> "$GITHUB_OUTPUT"
-          if [[ "$CAN_FETCH" != "true" ]]; then
-            echo "::warning::未配置 FOLIO_READ_TOKEN。已跳过 Rust 编译、测试及打包。"
-            echo '### 未执行 Rust 编译、测试及打包' >> "$GITHUB_STEP_SUMMARY"
-            echo '缺少仅能读取 Folio 仓库内容的 FOLIO_READ_TOKEN。当前检查结果只覆盖源码、脚本与文档。' >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: echo '本次仅检查源码、脚本和文档，未编译桌面端。' >> "$GITHUB_STEP_SUMMARY"
 
   desktop:
     needs: source
-    if: needs.source.outputs.build == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +79,8 @@ jobs:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '3'
+      RUST_TEST_THREADS: '2'
+      PYTHONUTF8: '1'
       GIT_TERMINAL_PROMPT: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,7 +91,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install --no-install-recommends -y build-essential pkg-config perl libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev fonts-noto-cjk
+          sudo apt-get install --no-install-recommends -y build-essential pkg-config perl libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxkbcommon-x11-0 fonts-noto-cjk fonts-noto-color-emoji
 
       - name: 在 Windows 优先使用 Strawberry Perl
         if: runner.os == 'Windows'
@@ -117,16 +104,14 @@ jobs:
       - name: 安装锁定工具链
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
 
-      - name: 只为 Folio 的 Git 拉取传入短期认证头
+      - name: 按锁文件预取开源依赖
         env:
-          FOLIO_READ_TOKEN: ${{ secrets.FOLIO_READ_TOKEN }}
+          GIT_ALLOW_PROTOCOL: ''
         run: |
-          auth=$(printf "x-access-token:%s" "$FOLIO_READ_TOKEN" | base64 | tr -d '\r\n')
-          echo "::add-mask::$auth"
-          unset FOLIO_READ_TOKEN
-          export GIT_CONFIG_COUNT=1
-          export GIT_CONFIG_KEY_0='http.https://github.com/xjfyt/Folio.git.extraheader'
-          export GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          if grep -q '^source = "git+' Cargo.lock; then
+            echo "::error::锁文件中不应出现外部 Git 依赖"
+            exit 1
+          fi
           cargo fetch --locked
 
       - name: 离线编译与工作区测试
@@ -134,7 +119,7 @@ jobs:
           cargo fmt --all -- --check
           cargo test --workspace --frozen
 
-      - name: 构建桌面内部包
+      - name: 构建桌面预览包
         if: inputs.package_all
         run: |
           if [[ "$RUNNER_OS" == Windows ]]; then
@@ -143,7 +128,7 @@ jobs:
             python3 scripts/package_desktop.py --offline
           fi
 
-      - name: 保存内部验证包
+      - name: 保存桌面归档和校验值
         if: inputs.package_all
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
