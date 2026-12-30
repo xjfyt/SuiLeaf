@@ -131,3 +131,34 @@ fn failed_move_recovers_only_the_original_vault() -> Result<()> {
     ensure!(session.is_none() && !dir.exists());
     Ok(())
 }
+
+#[test]
+fn parked_vault_excludes_another_opener_during_the_move() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("空白库");
+    let mut session = Vault::open_local(&dir)?;
+    Vault::park_with(&mut session, |from, to| {
+        ensure!(lock(from).is_err(), "second opener acquired the vault");
+        files::move_empty(from, to)
+    })?;
+    ensure!(session.is_none() && !dir.exists());
+    ensure!(Vault::open_local(&dir)?.is_some());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn existing_move_marker_is_never_replaced_or_removed() -> Result<()> {
+    let root = tempdir()?;
+    let dir = root.path().join("vault");
+    let mut session = Vault::open_local(&dir)?;
+    let marker = crate::move_lock_path(&dir)?;
+    fs::write(&marker, b"occupied")?;
+    ensure!(Vault::park_empty(&mut session).is_err());
+    ensure!(fs::read(marker)? == b"occupied");
+    session
+        .as_ref()
+        .context("missing session")?
+        .verify_local()?;
+    Ok(())
+}

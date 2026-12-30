@@ -125,12 +125,12 @@ jobs:
 
       - name: 离线编译与工作区测试
         if: runner.os != 'Windows'
-        run: cargo test --workspace --frozen
+        run: cargo test --workspace --frozen --no-fail-fast
 
       - name: 在 Windows 离线编译与测试
         if: runner.os == 'Windows'
         shell: pwsh
-        run: cargo test --workspace --frozen
+        run: cargo test --workspace --frozen --no-fail-fast
 
       - name: 构建桌面预览包
         if: inputs.package_all && runner.os != 'Windows'

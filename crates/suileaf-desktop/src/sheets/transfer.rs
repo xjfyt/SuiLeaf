@@ -820,7 +820,17 @@ mod tests {
         fs::write(&invalid, [0xff, 0xff])?;
         assert!(read_file(&invalid).is_err());
         assert!(save_new(&root.join("file.txt"), "text").is_err());
-        assert!(save_new(&root.join("../file.csv"), "text").is_err());
+        // Preserve the literal parent component even on Windows verbatim paths.
+        fs::create_dir(root.join("child"))?;
+        let mut raw = root.join("child").into_os_string();
+        raw.push(std::path::MAIN_SEPARATOR_STR);
+        raw.push("..");
+        raw.push(std::path::MAIN_SEPARATOR_STR);
+        raw.push("file.csv");
+        let invalid = Path::new(&raw);
+        assert!(invalid.components().any(|c| c == Component::ParentDir));
+        assert!(save_new(invalid, "text").is_err());
+        assert!(!root.join("file.csv").try_exists()?);
         assert!(read_file(Path::new("test.csv")).is_err());
         Ok(())
     }

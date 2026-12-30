@@ -296,6 +296,9 @@ impl Vault {
         let token = files::read(&vault.dir)?.context("missing local access")?;
         let dir = vault.dir.clone();
         let root = dir.parent().context("missing parent directory")?;
+        // Acquire the Windows handoff before making any additional copies.
+        #[cfg(windows)]
+        let lease = crate::lock_move(&dir)?;
         let keep = tempfile::Builder::new()
             .prefix(".empty-")
             .tempdir_in(root)?
@@ -316,6 +319,7 @@ impl Vault {
         // Hold the lease through the move. Only release SQLite once the other
         // writes have succeeded. On failure reauthenticate the same original,
         // or leave the caller closed if the move was already committed.
+        #[cfg(not(windows))]
         let lease = Arc::clone(&vault.lease);
         drop(session.take());
         if let Err(err) = move_dir(&dir, &target) {

@@ -328,6 +328,33 @@ impl Vault {
     }
 }
 
+// Windows cannot rename a directory while its lock file is open. During
+// parking a short-lived sibling lock bridges closing SQLite and that file.
+#[cfg(windows)]
+fn move_lock_path(dir: &Path) -> Result<PathBuf> {
+    let mut name = std::ffi::OsString::from(".");
+    name.push(dir.file_name().context("missing vault name")?);
+    name.push(".move-lock");
+    Ok(dir.with_file_name(name))
+}
+
+#[cfg(windows)]
+fn lock_move(dir: &Path) -> Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, FILE_FLAG_OPEN_REPARSE_POINT,
+    };
+    // Never adopt or remove a pre-existing sibling. The OS closes our own
+    // handle and removes only our new marker, including after process exit.
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(move_lock_path(dir)?)
+        .context("vault move is blocked")
+}
+
 fn lock(dir: &Path) -> Result<(PathBuf, Arc<File>)> {
     ensure!(dir.symlink_metadata()?.is_dir(), "invalid vault directory");
     let dir = dir.canonicalize()?;
@@ -348,6 +375,13 @@ fn lock(dir: &Path) -> Result<(PathBuf, Arc<File>)> {
     let file = options.open(dir.join(".vault.lock"))?;
     ensure!(file.metadata()?.is_file(), "invalid vault lock");
     file.try_lock().map_err(|_| anyhow!("vault is in use"))?;
+    // Check after acquiring the inner lock. A concurrent mover must hold
+    // this same lock until it has created the sibling marker.
+    #[cfg(windows)]
+    match move_lock_path(&dir)?.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => anyhow::bail!("vault is in use"),
+    }
     Ok((dir, Arc::new(file)))
 }
 
