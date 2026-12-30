@@ -78,23 +78,24 @@ impl SidebarTree {
         if ctx.status["unlocked"] != true {
             return Ok(());
         }
-        if self.vault_id.is_null() {
-            // 打开笔记库时先呈现文档结构，避免最近和收藏重复占满首屏。
-            self.collapsed.extend(["recent".into(), "favorites".into()]);
-        }
         self.vault_id = ctx.status["vaultId"].clone();
-        let model = ctx.call(json!({"op":"sidebar"})).and_then(|snapshot| {
-            self.token = snapshot["treeToken"]
-                .as_str()
-                .context("缺少目录版本")?
-                .to_owned();
-            Model::ordered(
-                &snapshot["notes"],
-                &snapshot["tables"],
-                &snapshot["notebooks"],
-                &snapshot["bookOrder"],
-            )
-        });
+        let model = ctx
+            .call(json!({"op":"sidebar","includeExpansion":true}))
+            .and_then(|snapshot| {
+                self.token = snapshot["treeToken"]
+                    .as_str()
+                    .context("缺少目录版本")?
+                    .to_owned();
+                let model = Model::ordered(
+                    &snapshot["notes"],
+                    &snapshot["tables"],
+                    &snapshot["notebooks"],
+                    &snapshot["bookOrder"],
+                )?;
+                self.collapsed =
+                    model.restore_folds(&self.model, &self.collapsed, &snapshot["expansion"]);
+                Ok(model)
+            });
         // 同步或加锁后读取失败时不沿用上次的可见标题。
         match model {
             Ok(model) => self.model = model,
@@ -178,8 +179,13 @@ impl SidebarTree {
                 self.route,
                 Some(Route::New(None) | Route::NewIn(_) | Route::NewChild { .. })
             );
+        let opening_diary = self.route.is_none() && matches!(route, Route::Today);
         self.route = Some(route.clone());
         self.open_note_id = open_id.map(str::to_owned);
+        // 启动和解锁自动载入今天的正文，不应替用户展开整条日记路径。
+        if opening_diary {
+            return false;
+        }
         let mut changed = had_draft;
         if let Some(id) = open_id {
             changed |= self.model.reveal(id, &mut self.collapsed);
@@ -358,12 +364,12 @@ impl SidebarTree {
                         if row.kind == Kind::Note && row.count > 0 && !row.key.is_empty() =>
                     {
                         self.cancel(ctx);
-                        self.toggle(row.key);
+                        self.toggle_branch(ctx, row)?;
                     }
                     "tree.open" if row.key != DRAFT => {
                         self.cancel(ctx);
                         match row.kind {
-                            Kind::Header | Kind::Folder => self.toggle(row.key),
+                            Kind::Header | Kind::Folder => self.toggle_branch(ctx, row)?,
                             Kind::Note => {
                                 if self.open_note_id.as_deref() == Some(&row.id) {
                                     self.route = None;
@@ -377,6 +383,23 @@ impl SidebarTree {
                 }
             }
         }
+        Ok(())
+    }
+
+    fn toggle_branch(&mut self, ctx: &mut Ctx, row: Row) -> Result<()> {
+        self.tree_token(ctx)?;
+        // 唯一子项还是空白草稿时，库内尚无这个分支，沿用临时折叠。
+        let draft_only = row.kind == Kind::Note
+            && row.count == 1
+            && self.open_note_id.is_none()
+            && matches!(&self.route, Some(Route::NewChild { parent_id, .. }) if *parent_id == row.id);
+        if !draft_only {
+            ctx.call(json!({
+                "op":"setTreeExpanded", "vaultId":self.vault_id, "key":row.fold_key(),
+                "expanded":self.collapsed.contains(&row.key)
+            }))?;
+        }
+        self.toggle(row.key);
         Ok(())
     }
 

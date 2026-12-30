@@ -1,6 +1,93 @@
 //! 只使用合成笔记和临时库，核对侧栏与正文表单之间的边界。
 use super::*;
 
+fn click_disclosure(tree: &mut SidebarTree, ctx: &mut Ctx, key: &str) -> Result<()> {
+    let at = tree.visible_row(key)?;
+    let action = if key.starts_with("note:") {
+        "fold"
+    } else {
+        "open"
+    };
+    tree.drawn = true;
+    tree.action(ctx, &format!("tree.{action}:{at}"))
+}
+
+#[test]
+fn opening_today_and_restarting_preserve_manual_folds_even_under_a_closed_year() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("vault");
+    let mut ctx = Ctx::new(path.clone())?;
+    ctx.status = ctx.call(json!({"op":"openLocal"}))?;
+    let year =
+        ctx.call(json!({"op":"save","kind":"note","data":{"title":"2030","path":"日记"}}))?;
+    let month = ctx.call(json!({"op":"save","kind":"note","parentRev":year["rev"],
+        "data":{"title":"1 月","parentId":year["id"]}}))?;
+    let day = ctx.call(json!({"op":"save","kind":"note","parentRev":month["rev"],
+        "data":{"title":"1 日","parentId":month["id"]}}))?;
+    let year_key = format!("note:{}", year["id"].as_str().unwrap());
+    let month_key = format!("note:{}", month["id"].as_str().unwrap());
+    let id = day["id"].as_str().unwrap();
+    let day_key = format!("note:{id}");
+    let mut tree = SidebarTree::default();
+    tree.refresh(&mut ctx)?;
+    assert!(!tree.follow(&Route::Today, Some(id)));
+    assert!(tree.rows[tree.visible_row(&year_key)?].collapsed);
+    assert!(tree.visible_row(&month_key).is_err());
+    click_disclosure(&mut tree, &mut ctx, &year_key)?;
+    assert!(tree.rows[tree.visible_row(&month_key)?].collapsed);
+    click_disclosure(&mut tree, &mut ctx, &month_key)?;
+    tree.visible_row(&day_key)?;
+    click_disclosure(&mut tree, &mut ctx, &year_key)?;
+    tree.refresh(&mut ctx)?;
+    assert!(!tree.follow(&Route::Today, Some(id)));
+    assert!(tree.visible_row(&month_key).is_err());
+    ctx.status = ctx.call(json!({"op":"lock"}))?;
+    tree.refresh(&mut ctx)?;
+    assert!(tree.rows.is_empty());
+    drop(ctx);
+
+    let mut ctx = Ctx::new(path)?;
+    ctx.status = ctx.call(json!({"op":"openLocal"}))?;
+    tree.refresh(&mut ctx)?;
+    assert!(!tree.follow(&Route::Today, Some(id)));
+    assert!(tree.visible_row(&day_key).is_err());
+    click_disclosure(&mut tree, &mut ctx, &year_key)?;
+    tree.visible_row(&day_key)?;
+    click_disclosure(&mut tree, &mut ctx, &year_key)?;
+    // 从搜索跳转可以临时展开祖先，刷新时保持，重新打开后仍尊重手动折叠。
+    assert!(tree.follow(&Route::Note(id.into()), Some(id)));
+    tree.refresh(&mut ctx)?;
+    tree.visible_row(&day_key)?;
+    let mut reopened = SidebarTree::default();
+    reopened.refresh(&mut ctx)?;
+    assert!(reopened.visible_row(&month_key).is_err());
+    assert_eq!(ctx.call(json!({"op":"get","id":id}))?["rev"], day["rev"]);
+    Ok(())
+}
+
+#[test]
+fn notebook_folds_follow_identity_and_stale_clicks_do_not_change_the_tree() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let mut ctx = Ctx::new(tmp.path().join("vault"))?;
+    ctx.status = ctx.call(json!({"op":"openLocal"}))?;
+    let book = ctx.call(json!({"op":"createNotebook","path":"生活"}))?;
+    ctx.call(json!({"op":"save","kind":"note","data":{"title":"花园","path":"生活"}}))?;
+    let mut tree = SidebarTree::default();
+    tree.refresh(&mut ctx)?;
+    click_disclosure(&mut tree, &mut ctx, "path:生活")?;
+    ctx.call(json!({"op":"renameNotebook","path":"生活","newPath":"随笔","rev":book["rev"]}))?;
+    assert!(click_disclosure(&mut tree, &mut ctx, "path:生活").is_err());
+    tree.refresh(&mut ctx)?;
+    assert!(tree.rows[tree.visible_row("path:随笔")?].collapsed);
+    click_disclosure(&mut tree, &mut ctx, "notebooks")?;
+    let mut next = SidebarTree::default();
+    next.refresh(&mut ctx)?;
+    assert!(next.visible_row("path:随笔").is_err());
+    click_disclosure(&mut next, &mut ctx, "notebooks")?;
+    assert!(next.rows[next.visible_row("path:随笔")?].collapsed);
+    Ok(())
+}
+
 #[test]
 fn inline_edits_keep_editor_form_and_target_the_original_record() -> Result<()> {
     let temp = tempfile::tempdir()?;

@@ -1,7 +1,7 @@
 # 共享命令与数据合同
 
 > **维护提示** — 变更请求、响应、默认值、权限或错误行为时，与原生宿主和隔离回归同步更新。
-> **最后验证** — 2026-12-29（macOS 共享服务本机访问、多级文档、日记模板、双向链接与思源导入合成回归）
+> **最后验证** — 2026-12-30（macOS 共享服务本机访问、多级文档、目录折叠、日记模板、双向链接与思源导入合成回归）
 > **对应实现** — [分派](../../crates/suileaf-core/src/lib.rs) · [本机访问](../../crates/suileaf-core/src/admission.rs) · [业务记录](../../crates/suileaf-core/src/records.rs) · [写作与引用](../../crates/suileaf-core/src/writing/mod.rs) · [导入导出](../../crates/suileaf-core/src/transfer.rs)
 
 ## 一、调用约定
@@ -51,7 +51,8 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 | notebooks、createNotebook | 列举无需参数，创建传 path | 返回显式笔记本数组或新建记录。空本保留，旧文档隐式路径按 note.path 和 table.path 另行分组 |
 | setNotebookIcon | path、rev、icon、vaultId? | rev 传显式笔记本的当前修订，隐式分组须传 null。icon 传单个 Unicode 表情，恢复默认传 null。返回笔记本当前记录。建议携带打开选择器时的 vaultId，过期会话不写入 |
 | renameNotebook | path、newPath、rev | 核验原路径和版本，事务内移动可读子项。updated 含笔记本本身，skippedLocked、skippedConflicts、skippedDeleted 均为全库跳过计数 |
-| sidebar | 无 | 单一快照返回 notes、tables、notebooks。内建 ledger 只由 tables 命令提供给笔记组件。独立锁与冲突不返回标题或路径。可读笔记本可带 icon，笔记还可带 parentId。标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| sidebar | 可选 includeExpansion | 单一快照返回 notes、tables、notebooks。传入 true 时另含本机的 expansion 字典。内建 ledger 只由 tables 命令提供给笔记组件。独立锁与冲突不返回标题或路径。可读笔记本可带 icon，笔记还可带 parentId。标题为空或等于日期时，firstLine 可含最多 72 字摘要 |
+| setTreeExpanded | vaultId、key、expanded | 仅保存当前库在本机的一个分支状态。expanded 为布尔值，true 表示展开。库已切换、目标不可用或保存失败时返回错误 |
 | ancestors | id、path? | id 为直接父文档，返回根至该父项的导航摘要数组。可选 path 限制所属笔记本，无法访问的上级不进入结果 |
 | list | kind?、deletedOnly? | 当前记录数组。独立锁、冲突、删除和附件仅显示受限元数据 |
 | metadata | id | 读取最新修订和保护状态，不返回正文 |
@@ -93,6 +94,8 @@ Rust 宿主用绝对目录创建 `Service::new(dir)`，通过 `Service::call` �
 `sidebar` 的 treeToken 绑定当前库、可见修订和设备内排序。可读笔记的 treeOrder 只用于同级升序，bookOrder 给出显式和隐式笔记本的路径顺序。旧版 `overview` 仍返回数组，传入 `includeBooks: true` 时改为对象，包含 notes、notebooks、bookOrder 和 treeToken。页面列表继续使用各自的时间和搜索顺序。
 
 移动时 source 和 target 均传 kind、id、rev、path。kind 取 note 或 notebook。隐式目录作为目标时 id 与 rev 传空串。position 取 before、after 或 inside，前两者要求同类条目，放到根时用 inside 和仅含 kind 为 root 的目标。reset 不需要 target，清除来源同级的手动顺序。仅移动显式本或可读笔记。回收接口允许隐式目录作为来源，路径和范围仍须完整复核。
+
+`expansion` 只返回已保存且当前可见的分支和分组偏好。分组键为 `notebooks`、`recent`、`favorites`。父文档用 `note:<id>`，显式笔记本用 `book:<id>`，仅由路径推导的目录用 `path:<完整路径>`。缺少的键使用宿主默认值。折叠不改变 treeToken、文档修订或待同步数量。
 
 `sidebar` 和 `overview` 只展示能够确认的父子关系。不可访问的父项不会让可见子文档消失。旧思源导入可能在 `path` 里包含祖先标题，目录会把它转换为所属笔记本。可核实原路径时，`storedPath` 保留旧存储值。`sourcePath` 是原始导入层级。不要用导航快照覆盖原记录。编辑前始终通过 `get` 读取完整对象，核对修订后仅修改所需内容。
 

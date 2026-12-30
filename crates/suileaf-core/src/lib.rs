@@ -34,6 +34,7 @@ pub struct Service {
     vault: Option<Vault>,
     worker: Worker,
     suggestions: Option<writing::Suggestions>,
+    branches: Option<sidebar::Branches>,
 }
 
 impl Service {
@@ -44,6 +45,7 @@ impl Service {
             vault: None,
             worker: Worker::default(),
             suggestions: None,
+            branches: None,
         }
     }
 
@@ -59,6 +61,10 @@ impl Service {
         // 补全缓存仅跨连续输入和状态轮询使用。任何锁定、写入或切换先清除它。
         if !matches!(op, "linkSuggestions" | "status") || self.worker.busy() {
             self.suggestions = None;
+        }
+        // 只在连续折叠时复用可见分支。锁库、变更记录和后台同步都会使此前的目录失效。
+        if !matches!(op, "setTreeExpanded" | "status") || self.worker.busy() {
+            self.branches = None;
         }
         self.worker.collect(self.vault.as_mut());
         match op {
@@ -94,11 +100,11 @@ impl Service {
                 records::trash(vault, op, req)
             }
             "sidebar" | "overview" | "ancestors" | "notebooks" | "createNotebook"
-            | "renameNotebook" | "setNotebookIcon" | "moveTree" => {
+            | "renameNotebook" | "setNotebookIcon" | "moveTree" | "setTreeExpanded" => {
                 if matches!(op, "renameNotebook" | "moveTree") {
                     ensure!(!self.worker.busy(), "请等待同步结束，再整理目录");
                 }
-                sidebar::run(vault, op, req)
+                sidebar::run(vault, op, req, &mut self.branches)
             }
             "quickFind" => quickfind::run(vault, req),
             "linkSuggestions" => writing::suggestions(vault, req, &mut self.suggestions),

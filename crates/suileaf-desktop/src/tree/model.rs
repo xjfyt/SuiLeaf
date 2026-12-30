@@ -2,6 +2,7 @@
 use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Datelike, NaiveDate};
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -32,6 +33,15 @@ pub(super) struct Row {
 }
 
 impl Row {
+    /// 目录行的路径会随改名、移动改变。已建笔记本按记录标识记住展开状态。
+    pub(super) fn fold_key(&self) -> Cow<'_, str> {
+        if self.kind == Kind::Folder && !self.id.is_empty() {
+            format!("book:{}", self.id).into()
+        } else {
+            self.key.as_str().into()
+        }
+    }
+
     /// 创建尚未关联记录的展示行，供目录与内联新建输入使用。
     pub(super) fn new(kind: Kind, title: &str) -> Self {
         Self {
@@ -494,6 +504,44 @@ impl Model {
         }
         index.flatten(&mut model.items, book_order);
         Ok(model)
+    }
+
+    fn branches(&self) -> impl Iterator<Item = &Row> {
+        self.items.iter().filter(|row| {
+            !row.locked
+                && !row.key.is_empty()
+                && match row.kind {
+                    Kind::Header | Kind::Folder => true,
+                    Kind::Note => row.count > 0,
+                    Kind::Table => false,
+                }
+        })
+    }
+
+    /// 刷新时保留本次会话中临时展开的路径，包括藏在折叠父项里的分支。
+    /// 初次打开或新增分支才读本机选择。年、月等父文档默认收起。
+    pub(super) fn restore_folds(
+        &self,
+        previous: &Self,
+        collapsed: &HashSet<String>,
+        saved: &Value,
+    ) -> HashSet<String> {
+        let current: HashMap<_, _> = previous
+            .branches()
+            .map(|r| (r.fold_key(), !collapsed.contains(&r.key)))
+            .collect();
+        self.branches()
+            .filter(|row| {
+                let key = row.fold_key();
+                let expanded = current
+                    .get(key.as_ref())
+                    .copied()
+                    .or_else(|| saved.get(key.as_ref()).and_then(Value::as_bool))
+                    .unwrap_or(row.kind == Kind::Folder || row.key == "notebooks");
+                !expanded
+            })
+            .map(|row| row.key.clone())
+            .collect()
     }
 
     /// 展开目标所在的分组及祖先，保留目标本身和其他分支的折叠状态。

@@ -1,11 +1,13 @@
 //! Read a single snapshot of the user's notebook tree. Never send the full
 //! document, table rows, ownership graph or certificates to the sidebar.
+mod expansion;
 mod layout;
 mod order;
 
 use super::records::readable;
 use super::text;
 use anyhow::{Context, Result, bail, ensure};
+pub(super) use expansion::Branches;
 use serde_json::{Value, json};
 use suileaf_store::{Vault, project_note_tree};
 
@@ -107,16 +109,29 @@ fn notebooks(vault: &Vault) -> Result<Value> {
     Ok(Value::Array(list))
 }
 
-pub(super) fn run(vault: &mut Vault, op: &str, req: &Value) -> Result<Value> {
+pub(super) fn run(
+    vault: &mut Vault,
+    op: &str,
+    req: &Value,
+    branches: &mut Option<Branches>,
+) -> Result<Value> {
     match op {
         "overview" | "sidebar" => vault.read_snapshot(|vault| {
             let snapshot = layout::Snapshot::load(vault, op == "overview")?;
             if op == "overview" && req["includeBooks"] != true {
                 Ok(Value::Array(snapshot.notes))
             } else {
+                if op == "sidebar" && req["includeExpansion"] == true {
+                    let visible = Branches::new(&snapshot);
+                    let mut result = snapshot.response(true);
+                    result["expansion"] = visible.read(vault)?;
+                    *branches = Some(visible);
+                    return Ok(result);
+                }
                 Ok(snapshot.response(op == "sidebar"))
             }
         }),
+        "setTreeExpanded" => expansion::set(vault, req, branches),
         "moveTree" => layout::relocate(vault, req),
         "ancestors" => {
             let mut chain = vault

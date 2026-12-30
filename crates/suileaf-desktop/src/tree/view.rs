@@ -337,19 +337,14 @@ mod tests {
     fn disclosure_icon_title_rename_and_child_have_separate_hit_targets() -> Result<()> {
         let folder = tempfile::tempdir()?;
         let mut ctx = Ctx::new(folder.path().join("vault"))?;
-        let model = Model::build(
-            &json!([
-                {"id":"year", "rev":"r1", "title":"2026", "icon":"🌿"},
-                {"id":"month", "rev":"r2", "title":"12 月","parentId":"year"}
-            ]),
-            &json!([]),
-            &json!([]),
-        )?;
-        let mut tree = SidebarTree {
-            model,
-            ..SidebarTree::default()
-        };
-        tree.rebuild();
+        ctx.status = ctx.call(json!({"op":"openLocal"}))?;
+        let year =
+            ctx.call(json!({"op":"save","kind":"note","data":{"title":"2026","icon":"🌿"}}))?;
+        let month = ctx.call(json!({"op":"save","kind":"note","parentRev":year["rev"],
+            "data":{"title":"12 月","parentId":year["id"]}}))?;
+        let mut tree = SidebarTree::default();
+        tree.refresh(&mut ctx)?;
+        assert!(tree.rows[1].collapsed);
         let area = Rect::new(8., 8., 206., 160.);
         let row = row_at(area, 1);
         let icon = icon_rect(row, 0);
@@ -379,7 +374,10 @@ mod tests {
             assert_eq!(surface.hits.at(x, cy).map(String::as_str), Some(command));
         }
         tree.action(&mut ctx, "tree.fold:1")?;
-        assert!(!tree.rows.iter().any(|r| r.id == "month"));
+        assert!(tree.rows.iter().any(|r| r.id == month["id"]));
+        tree.drawn = true;
+        tree.action(&mut ctx, "tree.fold:1")?;
+        assert!(!tree.rows.iter().any(|r| r.id == month["id"]));
         assert!(ctx.next.is_none());
         Ok(())
     }

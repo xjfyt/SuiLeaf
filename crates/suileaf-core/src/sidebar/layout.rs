@@ -146,7 +146,7 @@ fn directories(
 pub(super) struct Snapshot {
     pub(super) notes: Vec<Value>,
     books: Value,
-    dirs: Vec<Value>,
+    pub(super) dirs: Vec<Value>,
     tables: Vec<Value>,
     prefs: Preferences,
     owners: Owners,

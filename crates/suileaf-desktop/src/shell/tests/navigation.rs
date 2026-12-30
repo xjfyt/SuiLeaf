@@ -40,6 +40,57 @@ fn focus_loss_covers_the_whole_page_without_a_splash_and_restores_the_draft() ->
 }
 
 #[test]
+fn automatic_diary_reopens_without_expanding_the_tree_and_clicks_survive_another_launch()
+-> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let launch = || -> Result<Shell> {
+        let mut app = Shell::new(Ctx::new(dir.path().join("vault"))?)?;
+        settle(&mut app)?;
+        assert_eq!(app.route, Route::Today);
+        Ok(app)
+    };
+    let mut app = launch()?;
+    app.dispatch(Input::Insert("散步".into()))?;
+    app.navigate(Route::Settings)?;
+    let id = app.ctx.return_note.clone().context("日记未保存")?;
+    let daily = app.ctx.call(json!({"op":"get","id":id}))?;
+    let month = app.ctx.call(json!({"op":"get","id":daily["parentId"]}))?;
+    let year_key = format!("note:{}", month["parentId"].as_str().context("缺少年文档")?);
+    let month_key = format!("note:{}", daily["parentId"].as_str().context("缺少月文档")?);
+    let day_key = format!("note:{id}");
+    app.close()?;
+    drop(app);
+
+    let mut app = launch()?;
+    snapshot(&mut app, "diary-folded")?;
+    assert_eq!(app.ctx.open_note_id.as_deref(), Some(id.as_str()));
+    assert!(app.tree.visible_row(&month_key).is_err());
+    let year_at = app.tree.visible_row(&year_key)?;
+    click(&mut app, &format!("tree.fold:{year_at}"))?;
+    snapshot(&mut app, "diary-year")?;
+    assert!(app.tree.visible_row(&day_key).is_err());
+    let month_at = app.tree.visible_row(&month_key)?;
+    click(&mut app, &format!("tree.fold:{month_at}"))?;
+    snapshot(&mut app, "diary-expanded")?;
+    app.tree.visible_row(&day_key)?;
+    app.close()?;
+    drop(app);
+
+    let mut app = launch()?;
+    snapshot(&mut app, "diary-restored")?;
+    app.tree.visible_row(&day_key)?;
+    click(&mut app, &format!("tree.fold:{year_at}"))?;
+    app.lock();
+    snapshot(&mut app, "diary-lock")?;
+    click(&mut app, "vault-open-local")?;
+    settle(&mut app)?;
+    snapshot(&mut app, "diary-unlock")?;
+    assert_eq!(app.ctx.open_note_id.as_deref(), Some(id.as_str()));
+    assert!(app.tree.visible_row(&month_key).is_err());
+    Ok(())
+}
+
+#[test]
 fn fullscreen_toolbar_reclaims_the_window_control_area_and_restores_it_on_exit() -> Result<()> {
     let root = tempfile::tempdir()?;
     let mut app = Shell::new(Ctx::new(root.path().join("vault"))?)?;
