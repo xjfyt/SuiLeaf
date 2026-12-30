@@ -44,10 +44,10 @@ fn expression_references(expression: &ast::Expression<&str>, ids: &mut BTreeSet<
     }
 }
 
-/// 源语言的语言包中被其他消息引用的消息。
-fn referenced_messages() -> BTreeSet<String> {
+/// 收集当前语言中被其他消息引用的消息。
+fn referenced_messages(locale: Locale) -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
-    for (_, source) in catalog::sources(Locale::SOURCE) {
+    for (_, source) in catalog::sources(locale) {
         let resource =
             fluent_syntax::parser::parse(source).unwrap_or_else(|(_, e)| panic!("{e:?}"));
         for entry in resource.body {
@@ -205,48 +205,21 @@ mod calls;
 #[test]
 fn source_calls_match_the_catalog() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let catalog: Messages = messages(Locale::SOURCE).into_values().flatten().collect();
-    let (used, translatable) = calls::check(crates, &catalog);
-    let dir = crates.join("plinth-app/language-packs");
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let folder = entry.unwrap().path();
-        let path = folder.join("ui/main.ftl");
-        if !path.is_file() {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).unwrap();
-        let tag = folder.file_name().unwrap().to_str().unwrap();
-        let (bundle, coverage) =
-            language_pack::checked_bundle(tag, &[("ui/main.ftl", &source)]).unwrap();
-        assert!(coverage.unknown.is_empty(), "{tag}: {:?}", coverage.unknown);
-        let resource = fluent_syntax::parser::parse(source.as_str()).unwrap();
-        let mut referenced = BTreeSet::new();
-        for entry in &resource.body {
-            if let ast::Entry::Message(msg) = entry
-                && let Some(value) = &msg.value
-            {
-                pattern_references(value, &mut referenced);
-            }
-        }
-        for entry in resource.body {
-            if let ast::Entry::Message(msg) = entry {
-                let id = msg.id.name;
-                assert_formats(&bundle, tag, id, &catalog[id]);
-                assert!(
-                    translatable.contains(id) || referenced.contains(id),
-                    "{}: unused external message {id}",
-                    path.display()
-                );
-            }
+    // SuiLeaf 只集成基础组件。核对组件实际使用的消息及每个内置语言包的引用，
+    // 外部语言包和仅供完整 Folio 宿主使用的消息由上游自行检查。
+    for locale in Locale::ALL {
+        let catalog: Messages = messages(locale).into_values().flatten().collect();
+        let (used, translatable) = calls::check(crates, &catalog);
+        assert!(!used.is_empty(), "未发现组件中的翻译调用");
+        assert!(translatable.is_subset(&used));
+        for id in referenced_messages(locale) {
+            assert!(
+                catalog.contains_key(&id),
+                "{} 引用了缺失的 {id}",
+                locale.tag()
+            );
         }
     }
-    // 只在其他消息中引用的（如各系统叫法不同的 `common-trash`）也算用到。
-    let referenced = referenced_messages();
-    let unused: Vec<_> = catalog
-        .keys()
-        .filter(|id| !used.contains(id.as_str()) && !referenced.contains(*id))
-        .collect();
-    assert!(unused.is_empty(), "语言包中有未使用的消息：{unused:?}");
 }
 
 #[test]

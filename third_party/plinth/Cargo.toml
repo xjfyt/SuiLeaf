@@ -8,7 +8,7 @@ rust-version = "1.89"
 publish = false
 license = "GPL-3.0-or-later"
 repository = "https://github.com/xjfyt/SuiLeaf"
-homepage = "https://github.com/xjfyt/SuiLeaf"
+homepage = "https://github.com/xjfyt/SuiLeaf/releases"
 
 [workspace.dependencies]
 plinth-core = { path = "crates/plinth-core" }

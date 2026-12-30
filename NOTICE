@@ -9,7 +9,9 @@ https://github.com/xjfyt/SuiLeaf/releases
 As of 0.1.1 (2026-12-30), SuiLeaf maintains ten Plinth components
 in third_party/plinth. They were imported from xjfyt/Folio at
 2842af6c902d2eae5ae17f980b5484eef1493dc6. The local workspace manifest
-is limited to the components SuiLeaf uses. The source tree includes the
+is limited to the components SuiLeaf uses. Catalog tests were adapted on
+2026-12-30 to validate these components and both built-in languages without
+the Folio application. The source tree includes the
 original license, notices, test resources and their attributions.
 
 The following upstream notices are reproduced in full. They also
