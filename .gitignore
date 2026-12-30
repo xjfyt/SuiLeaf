@@ -1,4 +1,5 @@
 /target/
+/third_party/plinth/target/
 /dist/
 /artifacts/
 **/.DS_Store

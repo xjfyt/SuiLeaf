@@ -1,0 +1,28 @@
+//! 桌面、主题工作室、命令行与预览工具共用一份自适应主题目录。
+
+use super::*;
+use std::sync::{Arc, LazyLock};
+
+/// 未配置、旧版内置主题和未知 ID 的回退项。
+pub const DEFAULT_THEME_ID: &str = "plinth.default";
+
+/// 第一项始终保留 Plinth 原有的晴昼和夜航配色。
+pub fn builtin_themes() -> &'static [Arc<Theme>] {
+    static THEMES: LazyLock<Vec<Arc<Theme>>> = LazyLock::new(|| {
+        let packages = [
+            include_str!("../themes/github.toml"),
+            include_str!("../themes/newsprint.toml"),
+            include_str!("../themes/pastel.toml"),
+            include_str!("../themes/ignorance.toml"),
+        ];
+        std::iter::once(Theme::default())
+            .chain(packages.map(|source| {
+                parse_manifest(source)
+                    .and_then(resolve_theme)
+                    .expect("valid embedded theme")
+            }))
+            .map(Arc::new)
+            .collect()
+    });
+    &THEMES
+}

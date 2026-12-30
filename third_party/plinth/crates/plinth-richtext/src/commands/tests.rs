@@ -1,0 +1,583 @@
+use super::*;
+use plinth_markdown::{self as markdown, paragraph::Kind as ParagraphKind};
+
+fn apply_plan(text: &str, plan: &EditPlan) -> String {
+    let mut rope = Rope::from_str(text);
+    rope.remove(plan.replace.clone());
+    rope.insert(plan.replace.start, &plan.insert);
+    rope.to_string()
+}
+
+#[test]
+fn table_navigation_uses_local_rope_rows_and_preserves_crlf() {
+    let text = format!(
+        "前置段落\r\n\r\n| a | b |\r\n| --- | --- |\r\n{}n | 中\r\n",
+        "| x | y |\r\n".repeat(2_000)
+    );
+    let rope = Rope::from_str(&text);
+    let parsed = markdown::parse(&text);
+    let caret = text.rfind('中').unwrap();
+    let bridge = SourceBridge::new(&rope, &parsed, 1, Some(1));
+    let leaf = bridge.leaf_at(caret).unwrap();
+    let next = plan_table_step(&rope, &leaf, caret, cells::Step::Next).unwrap();
+    let (transaction, _) = next.into_transaction(
+        &rope,
+        Selection::point(rope.byte_to_char(caret)),
+        LineEnding::CrLf,
+    );
+    let change = &transaction.unwrap().changes[0];
+    assert_eq!(rope.char_to_byte(change.start), caret + '中'.len_utf8());
+    assert_eq!(change.inserted, "\r\n|  |  |");
+}
+
+#[test]
+fn writing_commands_and_fenced_exit_produce_atomic_plans() {
+    let rope = Rope::from_str("普通段落");
+    let plan = plan_writing(
+        &rope,
+        Selection::point(2),
+        WritingCommand::Paragraph(ParagraphKind::Heading(2)),
+        false,
+    )
+    .expect("应能切换为二级标题");
+    assert_eq!(apply_plan("普通段落", &plan), "## 普通段落");
+    assert_eq!(plan.selection, Selection::point(5));
+
+    let fenced_doc = "```rust\nlet x = 1;\n```";
+    let f_rope = Rope::from_str(fenced_doc);
+    let f_parsed = markdown::parse(fenced_doc);
+    let fence = SourceBridge::new(&f_rope, &f_parsed, 1, Some(1))
+        .fenced_at(10)
+        .expect("应识别围栏");
+    let leave = plan_leave_fenced(&f_rope, &fence, false).expect("已闭合围栏应支持 ⌘↩ 退出");
+    assert_eq!(
+        apply_plan(fenced_doc, &leave),
+        "```rust\nlet x = 1;\n```\n\n"
+    );
+
+    let append = plan_append_paragraph(&f_rope, Some(false), false, false)
+        .expect("文末非正文块按 ↓ 应追加段落");
+    assert_eq!(
+        apply_plan(fenced_doc, &append),
+        "```rust\nlet x = 1;\n```\n\n"
+    );
+
+    let below = plan_open_paragraph_below_body(&rope, Selection::point(4))
+        .expect("点击正文下方应插入双换行");
+    assert_eq!(below, (4, "\n\n".to_owned()));
+
+    let md = "| A | B |\n| --- | --- |\n| 1 | 2 |\n";
+    let table_rope = Rope::from_str(md);
+    let parsed = markdown::parse(md);
+    let leaf = SourceBridge::new(&table_rope, &parsed, 1, Some(1))
+        .leaf_at(2)
+        .unwrap();
+    let added = plan_table_tool(&table_rope, &leaf, 2, "row").expect("应能向表格下方插入一行");
+    let updated = apply_plan(md, &added);
+    assert_eq!(updated.lines().count(), 4);
+
+    let inserted = plan_table_op(
+        Default::default(),
+        &table_rope,
+        0..md.len(),
+        0,
+        1,
+        "insert-col:2",
+    )
+    .expect("应支持按边界坐标插入列");
+    assert_eq!(
+        apply_plan(md, &inserted),
+        "| A | B |  |\n| --- | --- |---|\n| 1 | 2 |  |\n"
+    );
+
+    let default_table = plan_writing(
+        &Rope::from_str(""),
+        Selection::point(0),
+        WritingCommand::Table,
+        false,
+    )
+    .expect("应生成默认 3x3 表格");
+    assert_eq!(
+        apply_plan("", &default_table),
+        "|  |  |  |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+    );
+
+    let cleared = plan_clear_cells(Default::default(), &table_rope, 0..md.len(), 0..=1, 1..=1)
+        .expect("应清空指定列的选中单元格并保留表格结构");
+    assert_eq!(
+        apply_plan(md, &cleared),
+        "| A |  |\n| --- | --- |\n| 1 |  |\n"
+    );
+}
+
+#[test]
+fn backspace_on_blank_line_between_paragraphs_never_fuses_blocks() {
+    // 两段之间有 1 个额外空行（共 2 个空行）：在空行上按退格应删掉多余空行并把光标退到上一段末尾。
+    let text = "适用读者\n\n\n**摘要**\n";
+    let rope = Rope::from_str(text);
+    let parsed = markdown::parse(text);
+    let blank2 = rope.line_to_char(2);
+    let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(rope.char_to_byte(blank2));
+    let action = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), blank2, 1, Some(1))
+        .expect("空行退格应由内核接管");
+    assert_eq!(
+        action,
+        BackspaceAction::Replace {
+            range: rope.line_to_char(1)..rope.line_to_char(2),
+            insert: String::new(),
+            caret: Some(line_end(&rope, 0)),
+        }
+    );
+
+    // 两段之间仅剩 1 个分隔空行时：退格只把光标退回上一段末尾，不能把两段粘成一行。
+    let sep_text = "适用读者\n\n**摘要**\n";
+    let sep_rope = Rope::from_str(sep_text);
+    let sep_parsed = markdown::parse(sep_text);
+    let sep_line = sep_rope.line_to_char(1);
+    let sep_leaf = SourceBridge::new(&sep_rope, &sep_parsed, 1, Some(1))
+        .leaf_at(sep_rope.char_to_byte(sep_line));
+    assert_eq!(
+        plan_backspace(
+            &sep_rope,
+            Some(&sep_parsed),
+            sep_leaf.as_ref(),
+            sep_line,
+            1,
+            Some(1),
+        ),
+        Some(BackspaceAction::MoveCaret(line_end(&sep_rope, 0)))
+    );
+}
+
+#[test]
+fn select_all_two_stage_handles_paragraph_cell_fenced_and_frontmatter() {
+    let doc = "---\ntitle: demo\n---\n\nFirst block\n\n| Col1 | Col2 |\n| --- | --- |\n| cell text | other |\n\n```rust\nlet a = 1;\nlet b = 2;\n```\n";
+    let rope = Rope::from_str(doc);
+    let parsed = markdown::parse(doc);
+    let bridge = SourceBridge::new(&rope, &parsed, 1, Some(1));
+    let body_start = rope.byte_to_char(doc.find("First").unwrap());
+
+    // 1. 段落中首次全选只选中当前段落，再次全选扩展到正文全部
+    let p_at = doc.find("block").unwrap();
+    let p_leaf = bridge.leaf_at(p_at).unwrap();
+    let p_char = rope.byte_to_char(p_at);
+    let s1 = plan_select_all(&rope, Some(&p_leaf), Selection::point(p_char), body_start);
+    assert_eq!(rope.slice(s1.range()).to_string(), "First block");
+    let s2 = plan_select_all(&rope, Some(&p_leaf), s1, body_start);
+    assert_eq!(s2.range(), body_start..rope.len_chars());
+
+    // 2. 表格单元格中首次全选仅选中格内文字，再次全选扩展到正文全部
+    let c_at = doc.find("cell text").unwrap() + 2;
+    let c_leaf = bridge.leaf_at(c_at).unwrap();
+    let c_char = rope.byte_to_char(c_at);
+    let c1 = plan_select_all(&rope, Some(&c_leaf), Selection::point(c_char), body_start);
+    assert_eq!(rope.slice(c1.range()).to_string(), "cell text");
+    let c2 = plan_select_all(&rope, Some(&c_leaf), c1, body_start);
+    assert_eq!(c2.range(), body_start..rope.len_chars());
+
+    // 3. 围栏代码块中首次全选只选中代码正文，再次全选扩展到正文全部
+    let f_at = doc.find("let a").unwrap();
+    let f_leaf = bridge.leaf_at(f_at).unwrap();
+    let f_char = rope.byte_to_char(f_at);
+    let f1 = plan_select_all(&rope, Some(&f_leaf), Selection::point(f_char), body_start);
+    assert_eq!(rope.slice(f1.range()).to_string(), "let a = 1;\nlet b = 2;");
+    let f2 = plan_select_all(&rope, Some(&f_leaf), f1, body_start);
+    assert_eq!(f2.range(), body_start..rope.len_chars());
+}
+
+#[test]
+fn m1_11_repeated_enter_and_backspace_at_paragraph_start_lf_and_crlf() {
+    for (ending, eol) in [(LineEnding::Lf, "\n"), (LineEnding::CrLf, "\r\n")] {
+        let mut doc = "甲 乙".to_owned();
+        let mut caret = 2usize; // "甲 |乙"
+
+        // Step 1: Enter splits paragraph into two paragraphs separated by 1 blank line.
+        let rope = Rope::from_str(&doc);
+        let parsed = markdown::parse(&doc);
+        let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(rope.char_to_byte(caret));
+        let enter1 = plan_enter(
+            &rope,
+            leaf.as_ref(),
+            Selection::point(caret),
+            None,
+            false,
+            ending,
+        )
+        .expect("step 1 enter");
+        let tx1 = enter1.into_transaction(&rope, Selection::point(caret), ending);
+        doc = apply_tx(&rope, &tx1);
+        caret = tx1.after.head;
+        assert_eq!(doc, format!("甲 {eol}{eol}乙"));
+        assert_eq!(
+            caret,
+            Rope::from_str(&doc).byte_to_char(doc.find('乙').unwrap())
+        );
+
+        // Step 2: Enter again at non-empty paragraph start adds only ONE newline.
+        let rope = Rope::from_str(&doc);
+        let parsed = markdown::parse(&doc);
+        let leaf = SourceBridge::new(&rope, &parsed, 2, Some(2)).leaf_at(rope.char_to_byte(caret));
+        let enter2 = plan_enter(
+            &rope,
+            leaf.as_ref(),
+            Selection::point(caret),
+            None,
+            false,
+            ending,
+        )
+        .expect("step 2 enter");
+        let tx2 = enter2.into_transaction(&rope, Selection::point(caret), ending);
+        doc = apply_tx(&rope, &tx2);
+        caret = tx2.after.head;
+        assert_eq!(doc, format!("甲 {eol}{eol}{eol}乙"));
+        assert_eq!(
+            caret,
+            Rope::from_str(&doc).byte_to_char(doc.find('乙').unwrap())
+        );
+
+        // Step 3: Backspace at paragraph start removes ONLY ONE extra blank line.
+        let rope = Rope::from_str(&doc);
+        let parsed = markdown::parse(&doc);
+        let leaf = SourceBridge::new(&rope, &parsed, 3, Some(3)).leaf_at(rope.char_to_byte(caret));
+        let bs1 = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret, 3, Some(3))
+            .expect("step 3 backspace");
+        match bs1 {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                doc = r.to_string();
+                caret = next_caret.unwrap_or(range.start);
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+        assert_eq!(doc, format!("甲 {eol}{eol}乙"));
+        assert_eq!(
+            caret,
+            Rope::from_str(&doc).byte_to_char(doc.find('乙').unwrap())
+        );
+
+        // Step 4: Backspace with only 1 separator blank line merges the two paragraphs, preserving space.
+        let rope = Rope::from_str(&doc);
+        let parsed = markdown::parse(&doc);
+        let leaf = SourceBridge::new(&rope, &parsed, 4, Some(4)).leaf_at(rope.char_to_byte(caret));
+        let bs2 = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret, 4, Some(4))
+            .expect("step 4 backspace");
+        match bs2 {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                doc = r.to_string();
+                caret = next_caret.unwrap_or(range.start);
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+        assert_eq!(doc, "甲 乙");
+        assert_eq!(caret, 2);
+    }
+}
+
+fn apply_tx(rope: &Rope, tx: &plinth_core::Transaction) -> String {
+    let mut r = rope.clone();
+    for change in tx.changes.iter().rev() {
+        let end = change.start + change.removed.chars().count();
+        r.remove(change.start..end);
+        r.insert(change.start, &change.inserted);
+    }
+    r.to_string()
+}
+
+#[test]
+fn m8_7_table_paste_even_backslashes_do_not_add_extra_space() {
+    let src = "| a | b |\n| --- | --- |\n|  | c |";
+    let rope = Rope::from_str(src);
+    let parsed = markdown::parse(src);
+    let caret = rope.byte_to_char(src.find("|  |").unwrap() + 3);
+    let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(rope.char_to_byte(caret));
+    assert_eq!(
+        plan_table_paste(&rope, leaf.as_ref(), Selection::point(caret), "foo\\\\"),
+        Some("foo\\\\".to_owned())
+    );
+    assert_eq!(
+        plan_table_paste(&rope, leaf.as_ref(), Selection::point(caret), "foo\\"),
+        Some("foo\\ ".to_owned())
+    );
+}
+
+#[test]
+fn mid_list_enter_splits_with_both_blanks_and_backspace_collapses_in_one_step() {
+    for (ending, eol) in [(LineEnding::Lf, "\n"), (LineEnding::CrLf, "\r\n")] {
+        // 序列 A（Typora 图 1–6）：- 一|\n- 二 -> Enter -> - 一\n- |\n- 二 -> Enter -> - 一\n\n|\n\n- 二 -> Backspace -> - 一|\n- 二
+        let start = format!("- 一{eol}- 二");
+        let caret0 = Rope::from_str(&start).byte_to_char(start.find(eol).unwrap());
+        let rope = Rope::from_str(&start);
+        let parsed = markdown::parse(&start);
+        let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(rope.char_to_byte(caret0));
+        let e1 = plan_enter(
+            &rope,
+            leaf.as_ref(),
+            Selection::point(caret0),
+            None,
+            false,
+            ending,
+        )
+        .expect("enter 1");
+        let tx1 = e1.into_transaction(&rope, Selection::point(caret0), ending);
+        let doc1 = apply_tx(&rope, &tx1);
+        assert_eq!(doc1, format!("- 一{eol}- {eol}- 二"));
+        let caret1 = tx1.after.head;
+
+        let rope = Rope::from_str(&doc1);
+        let parsed = markdown::parse(&doc1);
+        let leaf = SourceBridge::new(&rope, &parsed, 2, Some(2)).leaf_at(rope.char_to_byte(caret1));
+        let e2 = plan_enter(
+            &rope,
+            leaf.as_ref(),
+            Selection::point(caret1),
+            None,
+            false,
+            ending,
+        )
+        .expect("enter 2");
+        let tx2 = e2.into_transaction(&rope, Selection::point(caret1), ending);
+        let doc2 = apply_tx(&rope, &tx2);
+        assert_eq!(doc2, format!("- 一{eol}{eol}{eol}{eol}- 二"));
+        let caret2 = tx2.after.head;
+        assert_eq!(caret2, caret0 + 2 * eol.len());
+
+        let rope = Rope::from_str(&doc2);
+        let parsed = markdown::parse(&doc2);
+        let leaf = SourceBridge::new(&rope, &parsed, 3, Some(3)).leaf_at(rope.char_to_byte(caret2));
+        let bs = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret2, 3, Some(3))
+            .expect("collapse split list");
+        match bs {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                assert_eq!(r.to_string(), format!("- 一{eol}- 二"));
+                assert_eq!(next_caret, Some(caret0));
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+
+        // 序列 B（Typora 图 7–8）：- 一\n- |\n- 二 -> Backspace -> - 一\n|\n- 二 -> Backspace -> - 一|\n- 二
+        let rope = Rope::from_str(&doc1);
+        let parsed = markdown::parse(&doc1);
+        let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(rope.char_to_byte(caret1));
+        let bs1 = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret1, 1, Some(1))
+            .expect("strip bullet");
+        let (doc_b1, caret_b1) = match bs1 {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                (r.to_string(), next_caret.unwrap_or(range.start))
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        };
+        assert_eq!(doc_b1, format!("- 一{eol}{eol}- 二"));
+
+        let rope = Rope::from_str(&doc_b1);
+        let parsed = markdown::parse(&doc_b1);
+        let leaf =
+            SourceBridge::new(&rope, &parsed, 2, Some(2)).leaf_at(rope.char_to_byte(caret_b1));
+        let bs2 = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret_b1, 2, Some(2))
+            .expect("remove single intra-list blank");
+        match bs2 {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                assert_eq!(r.to_string(), format!("- 一{eol}- 二"));
+                assert_eq!(next_caret, Some(caret0));
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn enter_splits_faithfully_at_caret_around_closing_inline_syntax() {
+    let cases = [
+        (
+            "  - `信息/待处理/`：`status: Todo`|",
+            "  - `信息/待处理/`：`status: Todo`\n  - ",
+        ),
+        (
+            "  - `信息/待处理/`：`status: Todo|`",
+            "  - `信息/待处理/`：`status: Todo\n  - `",
+        ),
+        ("**加粗**|", "**加粗**\n\n"),
+        ("**加粗|**", "**加粗\n\n**"),
+        ("[说明](a.md)|", "[说明](a.md)\n\n"),
+        ("[说明|](a.md)", "[说明\n\n](a.md)"),
+    ];
+    for (with_caret, expected) in cases {
+        let caret_byte = with_caret.find('|').unwrap();
+        let src = with_caret.replace('|', "");
+        let rope = Rope::from_str(&src);
+        let caret = rope.byte_to_char(caret_byte);
+        let parsed = markdown::parse(&src);
+        let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(caret_byte);
+        let plan = plan_enter(
+            &rope,
+            leaf.as_ref(),
+            Selection::point(caret),
+            None,
+            false,
+            LineEnding::Lf,
+        )
+        .expect("plan_enter");
+        let tx = plan.into_transaction(&rope, Selection::point(caret), LineEnding::Lf);
+        let got = apply_tx(&rope, &tx);
+        assert_eq!(got, expected, "input: {with_caret:?}");
+    }
+}
+
+#[test]
+fn nested_empty_list_backspace_strips_directly_without_creating_parent_item() {
+    let run_bs = |doc: &str, caret: usize, rev: u64| {
+        let rope = Rope::from_str(doc);
+        let parsed = markdown::parse(doc);
+        let leaf =
+            SourceBridge::new(&rope, &parsed, rev, Some(rev)).leaf_at(rope.char_to_byte(caret));
+        let action = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret, rev, Some(rev))
+            .expect("plan_backspace");
+        match action {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                (
+                    r.to_string(),
+                    next_caret.unwrap_or(range.start + insert.chars().count()),
+                )
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+    };
+
+    // 无序子列表中间：一次退格去掉 "  - " 变空行，再退格回到上一子项末尾。
+    let doc = "- 任务/\n  - 待处理\n  - \n  - 已完成";
+    let caret0 = doc.find("  - 已完成").unwrap() - 1; // "  - |" 处字符偏移（前段含中文，需用 byte_to_char）
+    let rope0 = Rope::from_str(doc);
+    let caret0 = rope0.byte_to_char(caret0);
+    let (doc1, caret1) = run_bs(doc, caret0, 1);
+    assert_eq!(doc1, "- 任务/\n  - 待处理\n\n  - 已完成");
+    let (doc2, caret2) = run_bs(&doc1, caret1, 2);
+    assert_eq!(doc2, "- 任务/\n  - 待处理\n  - 已完成");
+    let expected_caret = Rope::from_str(&doc2).byte_to_char(doc2.find("\n  - 已完成").unwrap());
+    assert_eq!(caret2, expected_caret);
+
+    // 有序子列表中间：一次退格去掉 "   2. " 并重排兄弟项 "3." -> "2."。
+    let ord = "1. 第一项\n   1. 子1\n   2. \n   3. 子2";
+    let ord_caret = Rope::from_str(ord).byte_to_char(ord.find("\n   3. 子2").unwrap());
+    let (ord1, _) = run_bs(ord, ord_caret, 1);
+    assert_eq!(ord1, "1. 第一项\n   1. 子1\n\n   2. 子2");
+
+    // 引用内嵌套列表：保留 "> " 引用前缀，不残留列表缩进和标记。
+    let quoted = "> - 外\n>   - 内\n>   - \n>   - 后";
+    let q_caret = Rope::from_str(quoted).byte_to_char(quoted.find("\n>   - 后").unwrap());
+    let (q1, _) = run_bs(quoted, q_caret, 1);
+    assert_eq!(q1, "> - 外\n>   - 内\n> \n>   - 后");
+}
+
+#[test]
+fn non_empty_list_item_backspace_merges_into_prev_item_and_strips_cleanly_at_start() {
+    let run_bs = |doc: &str, caret_marker_pos: usize| {
+        let rope = Rope::from_str(doc);
+        let parsed = markdown::parse(doc);
+        let caret = rope.byte_to_char(caret_marker_pos);
+        let leaf = SourceBridge::new(&rope, &parsed, 1, Some(1)).leaf_at(caret_marker_pos);
+        let action = plan_backspace(&rope, Some(&parsed), leaf.as_ref(), caret, 1, Some(1))
+            .expect("plan_backspace");
+        match action {
+            BackspaceAction::Replace {
+                range,
+                insert,
+                caret: next_caret,
+            } => {
+                let mut r = rope.clone();
+                r.remove(range.clone());
+                r.insert(range.start, &insert);
+                let out_caret = next_caret.unwrap_or(range.start + insert.chars().count());
+                let mut out = r.to_string();
+                let byte = r.char_to_byte(out_caret);
+                out.insert(byte, '|');
+                out
+            }
+            other => panic!("expected Replace, got {other:?}"),
+        }
+    };
+
+    // 1. 拆分闭合反引号后的非空列表项退格：一步合并回上一项，不留缩进续行。
+    let split =
+        "- 任务/\n  - `任务/待处理/`：`status: Todo\n  - `\n  - `任务/已完成/`：`status: Done`\n";
+    let pos = split.find("\n  - `\n").unwrap() + "\n  - ".len();
+    assert_eq!(
+        run_bs(split, pos),
+        "- 任务/\n  - `任务/待处理/`：`status: Todo|`\n  - `任务/已完成/`：`status: Done`\n"
+    );
+
+    // 2. 有序列表非空项合并并重排后续编号。
+    let ordered = "1. 一\n2. 二\n3. 三\n";
+    let pos = ordered.find("2. 二").unwrap() + "2. ".len();
+    assert_eq!(run_bs(ordered, pos), "1. 一|二\n2. 三\n");
+
+    // 3. CRLF 换行下合并。
+    let crlf = "  - foo\r\n  - bar\r\n";
+    let pos = crlf.find("  - bar").unwrap() + "  - ".len();
+    assert_eq!(run_bs(crlf, pos), "  - foo|bar\r\n");
+
+    // 4. 空行之后的松散列表项退格：剥离缩进与记号，不残留前导空格。
+    let loose = "- 甲\n\n  - 乙\n";
+    let pos = loose.find("  - 乙").unwrap() + "  - ".len();
+    assert_eq!(run_bs(loose, pos), "- 甲\n\n|乙\n");
+
+    // 5. 引用内同层级列表项退格合并。
+    let quoted = "> - 甲\n> - 乙\n";
+    let pos = quoted.find("> - 乙").unwrap() + "> - ".len();
+    assert_eq!(run_bs(quoted, pos), "> - 甲|乙\n");
+
+    for (src, expected) in [
+        ("- A\n  - child\n- B", "- A\n  - child\n|B"),
+        ("- A\n1. B", "- A\n|B"),
+        ("- A\n+ B", "- A\n|B"),
+        ("1. A\n2) B", "1. A\n|B"),
+        ("- item\n***\nbody\n- B", "- item\n***\nbody\n|B"),
+        ("- A\n  more\n- B", "- A\n  more|B"),
+    ] {
+        assert_eq!(run_bs(src, src.find('B').unwrap()), expected, "{src:?}");
+    }
+
+    // 6. 代码块之后紧跟的列表项退格：仅剥离记号，不并入闭围栏。
+    let after_fence = "- 甲\n  ```\n  x\n  ```\n- 乙\n";
+    let pos = after_fence.find("- 乙").unwrap() + "- ".len();
+    assert_eq!(run_bs(after_fence, pos), "- 甲\n  ```\n  x\n  ```\n|乙\n");
+}

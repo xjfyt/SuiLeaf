@@ -1,0 +1,315 @@
+use super::*;
+
+fn patched(source: &str, name: &str, ty: Kind, input: &str, adding: bool) -> Option<String> {
+    let (range, value) = patch(source, name, ty, input, adding)?;
+    let mut out = source.to_owned();
+    out.replace_range(range, &value);
+    Some(out)
+}
+
+#[test]
+fn reads_obsidian_properties_without_losing_order_or_lists() {
+    let source = "---\ncreated: \"2026-11-09\"\nkind: 文章\nauthor:\n  - Dan Abramov\ntags:\n  - 技术\n  - 前端\ncomplex:\n  level: 2\n---\n\n正文\n";
+    let Header::Valid { end, fields } = header(source) else {
+        panic!("valid YAML");
+    };
+    assert!(source[end..].ends_with("正文\n"));
+    assert_eq!(
+        fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
+        ["created", "kind", "author", "tags", "complex"]
+    );
+    assert_eq!(fields[0].kind, Kind::Date);
+    assert_eq!(fields[3].input, "[\"技术\", \"前端\"]");
+    assert!(!fields[4].editable);
+    let doc = super::super::parse(source);
+    assert!(
+        doc.properties.is_some(),
+        "header and rendered block must agree"
+    );
+
+    let blank_after_open = "---\n\ntitle: foo\n\n---\n\nbody\n";
+    assert!(
+        super::super::parse(blank_after_open).properties.is_none(),
+        "thematic break followed by blank lines must not activate duplicate properties panel"
+    );
+
+    let dots_close = "---\ntitle: foo\n...\n\nbody\n";
+    assert!(
+        super::super::parse(dots_close).properties.is_some(),
+        "valid YAML metadata closed with `...` must still populate properties"
+    );
+}
+
+#[test]
+fn edits_one_field_without_normalizing_the_rest_of_the_header_or_body() {
+    let source = "---\n# 顶部注释\nkind: 文章   # 保留\nauthor:\n  - Dan Abramov\nother: {a: 42} # 别动\n---\n\n正文 **原样**\n";
+    let changed = patched(source, "kind", Kind::Select, "教程", false).unwrap();
+    assert_eq!(changed, source.replace("kind: 文章", "kind: \"教程\""));
+    let changed = patched(&changed, "author", Kind::List, "Ada, Lin", false).unwrap();
+    assert!(changed.contains("author: [\"Ada\", \"Lin\"]\nother: {a: 42} # 别动"));
+    assert!(changed.ends_with("\n---\n\n正文 **原样**\n"));
+    assert!(patch(source, "other", Kind::Text, "no", false).is_none());
+    assert!(patch(source, "kind", Kind::Text, "duplicate", true).is_none());
+    assert!(
+        patch(
+            "---\na: &anchor core\nb: *anchor\n---\n",
+            "a",
+            Kind::Text,
+            "new",
+            false
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn key_and_source_patches_preserve_delimiters_and_unrelated_fields() {
+    let source = "---\r\n# notes\r\nauthor:\r\n- Ada\r\n- Lin\r\nrating : 5 # keep\r\n...\r\n正文";
+    let (key, name) = key_patch(source, "rating", Some("评分")).unwrap();
+    let mut renamed = source.to_owned();
+    renamed.replace_range(key, &name);
+    assert_eq!(renamed, source.replace("rating", "\"评分\""));
+    assert!(key_patch(source, "rating", Some("author")).is_none());
+    let (field, replacement) = key_patch(&renamed, "author", None).unwrap();
+    renamed.replace_range(field, &replacement);
+    assert_eq!(
+        renamed,
+        "---\r\n# notes\r\n\"评分\" : 5 # keep\r\n...\r\n正文"
+    );
+    assert!(source_patch(source, "author: [").is_none());
+    assert!(source_patch(source, "author: Ada\n---\ntitle: Escape").is_none());
+    let (span, replacement) = source_patch(source, "author: [Ada]").unwrap();
+    let mut raw = source.to_owned();
+    raw.replace_range(span, &replacement.replace('\n', "\r\n"));
+    assert_eq!(raw, "---\r\nauthor: [Ada]\r\n...\r\n正文");
+    assert_eq!(
+        source_patch(source, "author: [Ada]\n").unwrap().1,
+        "author: [Ada]\n\n",
+    );
+}
+
+fn apply_path_patch(source: &str, patch: Option<(std::ops::Range<usize>, String)>) -> String {
+    let (range, text) = patch.expect("expected path patch");
+    let mut out = source.to_owned();
+    out.replace_range(range, &text);
+    out
+}
+
+#[test]
+fn path_encoding_and_nested_mutations_preserve_sibling_comments() {
+    use path::{
+        PathStep, ValueKind, add_key_patch, append_item_patch, convert_path_type_patch,
+        decode_path, encode_path, move_path_patch, node_at_path, remove_path_patch,
+        rename_key_patch, set_scalar_patch, toggle_bool_patch, toggle_collection_flow_patch,
+    };
+
+    let sample_path = vec![
+        PathStep::Key("links".into()),
+        PathStep::Index(0),
+        PathStep::Key("url".into()),
+    ];
+    let encoded = encode_path(&sample_path);
+    assert_eq!(decode_path(&encoded), Some(sample_path));
+
+    let source = concat!(
+        "---\n",
+        "# leading comment stays\n",
+        "title: Intro\n",
+        "toc:\n",
+        "  levels: [2, 3]\n",
+        "  numbered: false\n",
+        "links:\n",
+        "  - label: Docs\n",
+        "    url: https://example.com/a#frag\n",
+        "---\n\n",
+        "正文\n",
+    );
+
+    // 1. Nested bool toggle touches only `toc` and preserves leading comment & `links`.
+    let toggled = apply_path_patch(
+        source,
+        toggle_bool_patch(
+            source,
+            &[
+                PathStep::Key("toc".into()),
+                PathStep::Key("numbered".into()),
+            ],
+        ),
+    );
+    assert!(toggled.contains("# leading comment stays\n"));
+    assert!(toggled.contains("https://example.com/a#frag"));
+    assert_eq!(
+        node_at_path(
+            &toggled,
+            &[
+                PathStep::Key("toc".into()),
+                PathStep::Key("numbered".into())
+            ],
+        ),
+        Some(YamlNode::Bool(true))
+    );
+
+    // 2. Scalar edit inside object-array item & key rename.
+    let edited = apply_path_patch(
+        source,
+        set_scalar_patch(
+            source,
+            &[
+                PathStep::Key("links".into()),
+                PathStep::Index(0),
+                PathStep::Key("label".into()),
+            ],
+            "Guide",
+            false,
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &edited,
+            &[
+                PathStep::Key("links".into()),
+                PathStep::Index(0),
+                PathStep::Key("label".into()),
+            ],
+        ),
+        Some(YamlNode::Text("Guide".into()))
+    );
+    let renamed = apply_path_patch(
+        &edited,
+        rename_key_patch(
+            &edited,
+            &[
+                PathStep::Key("links".into()),
+                PathStep::Index(0),
+                PathStep::Key("label".into()),
+            ],
+            "name",
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &renamed,
+            &[
+                PathStep::Key("links".into()),
+                PathStep::Index(0),
+                PathStep::Key("name".into()),
+            ],
+        ),
+        Some(YamlNode::Text("Guide".into()))
+    );
+
+    // 3. Append item to both scalar array (`toc.levels`) and object array (`links`).
+    let appended_scalar = apply_path_patch(
+        source,
+        append_item_patch(
+            source,
+            &[PathStep::Key("toc".into()), PathStep::Key("levels".into())],
+            Some("4"),
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &appended_scalar,
+            &[
+                PathStep::Key("toc".into()),
+                PathStep::Key("levels".into()),
+                PathStep::Index(2),
+            ],
+        ),
+        Some(YamlNode::Number("4".into()))
+    );
+    let appended_obj = apply_path_patch(
+        source,
+        append_item_patch(source, &[PathStep::Key("links".into())], None),
+    );
+    assert_eq!(
+        node_at_path(
+            &appended_obj,
+            &[
+                PathStep::Key("links".into()),
+                PathStep::Index(1),
+                PathStep::Key("label".into()),
+            ],
+        ),
+        Some(YamlNode::Text(String::new()))
+    );
+
+    // 4. Add key at root and nested map, convert type, toggle flow <-> block, move, remove.
+    let added_root = apply_path_patch(
+        source,
+        add_key_patch(source, &[], "summary", ValueKind::String),
+    );
+    assert_eq!(
+        node_at_path(&added_root, &[PathStep::Key("summary".into())]),
+        Some(YamlNode::Text(String::new()))
+    );
+    let added_nested = apply_path_patch(
+        source,
+        add_key_patch(
+            source,
+            &[PathStep::Key("toc".into())],
+            "depth",
+            ValueKind::Number,
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &added_nested,
+            &[PathStep::Key("toc".into()), PathStep::Key("depth".into())],
+        ),
+        Some(YamlNode::Number("0".into()))
+    );
+    let converted = apply_path_patch(
+        added_nested.as_str(),
+        convert_path_type_patch(
+            added_nested.as_str(),
+            &[PathStep::Key("toc".into()), PathStep::Key("depth".into())],
+            ValueKind::Boolean,
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &converted,
+            &[PathStep::Key("toc".into()), PathStep::Key("depth".into())],
+        ),
+        Some(YamlNode::Bool(false))
+    );
+    let flow_toggled = apply_path_patch(
+        source,
+        toggle_collection_flow_patch(source, &[PathStep::Key("toc".into())]),
+    );
+    assert!(matches!(
+        node_at_path(&flow_toggled, &[PathStep::Key("toc".into())]),
+        Some(YamlNode::Map { flow: true, .. })
+    ));
+    let moved = apply_path_patch(
+        source,
+        move_path_patch(source, &[PathStep::Key("toc".into())], -1),
+    );
+    let Header::Valid { fields, .. } = header(&moved) else {
+        panic!("expected valid moved YAML");
+    };
+    assert_eq!(fields[0].name, "toc");
+    let removed = apply_path_patch(
+        source,
+        remove_path_patch(
+            source,
+            &[
+                PathStep::Key("toc".into()),
+                PathStep::Key("levels".into()),
+                PathStep::Index(0),
+            ],
+        ),
+    );
+    assert_eq!(
+        node_at_path(
+            &removed,
+            &[
+                PathStep::Key("toc".into()),
+                PathStep::Key("levels".into()),
+                PathStep::Index(0),
+            ],
+        ),
+        Some(YamlNode::Number("3".into()))
+    );
+}

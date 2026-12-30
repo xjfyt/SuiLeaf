@@ -1,0 +1,67 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "GPL-3.0-or-later"
+repository = "https://github.com/xjfyt/SuiLeaf"
+homepage = "https://github.com/xjfyt/SuiLeaf"
+
+[workspace.dependencies]
+plinth-core = { path = "crates/plinth-core" }
+plinth-emoji = { path = "crates/plinth-emoji" }
+plinth-syntax = { path = "crates/plinth-syntax" }
+plinth-render = { path = "crates/plinth-render", default-features = false }
+plinth-i18n = { path = "crates/plinth-i18n" }
+plinth-markdown = { path = "crates/plinth-markdown" }
+plinth-typeset = { path = "crates/plinth-typeset" }
+plinth-theme = { path = "crates/plinth-theme" }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+unicode-segmentation = "1"
+unicode-bidi = "0.3"
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+unicode-bidi-mirroring = "0.4"
+unicode-linebreak = "0.1.5"
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
+harfrust = "0.16.2"
+skrifa = "0.50"
+winit = "0.30"
+memmap2 = "0.9"
+memchr = "2"
+windows-sys = "0.59"
+libc = "0.2"
+png = "0.18"
+pulldown-cmark = { version = "0.13.6", default-features = false }
+zeno = "0.3"
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+sys-locale = "0.3"
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+web-time = "1.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+# 公开条目必须有文档。
+missing_docs = "warn"
+
+[workspace.lints.rustdoc]
+# 文档里的 [`链接`] 必须指向存在且可见的条目。
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+# 文档规范：返回 `Result`、可能 panic、`unsafe` 的条目要有对应小节，`unsafe` 块要有 SAFETY 注释。
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+undocumented_unsafe_blocks = "warn"
+doc_markdown = "warn"

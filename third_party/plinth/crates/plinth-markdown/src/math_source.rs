@@ -1,0 +1,521 @@
+//! Keep Markdown block and table syntax from splitting recognized mathematics or inline code.
+
+use std::borrow::Cow;
+use std::ops::Range;
+
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+pub(super) struct Protected {
+    pub(super) text: String,
+    latex: String,
+    has_latex_delims: bool,
+    swapped: Vec<usize>,
+    table_spans: Vec<Range<usize>>,
+}
+
+impl Protected {
+    /// Restore byte-for-byte source content and delimiter flavor after parsing `self.text`.
+    pub(super) fn restore(
+        &self,
+        mut event: Event<'_>,
+        local_range: &Range<usize>,
+        orig_slice: &str,
+    ) -> Event<'static> {
+        if self
+            .table_spans
+            .binary_search_by_key(&local_range.start, |range| range.start)
+            .is_ok_and(|index| self.table_spans[index] == *local_range)
+        {
+            match &mut event {
+                Event::Code(value) => {
+                    // A single-line code span loses one padding space on each side
+                    // unless it is all spaces. GFM also unescapes pipes in tables.
+                    let raw = orig_slice.trim_matches('`');
+                    let code = raw
+                        .strip_prefix(' ')
+                        .and_then(|s| s.strip_suffix(' '))
+                        .unwrap_or(raw);
+                    *value = code.replace("\\|", "|").into();
+                }
+                Event::InlineMath(value) => {
+                    let source = &self.latex[local_range.clone()];
+                    if source.len() >= 2 {
+                        *value = source[1..source.len() - 1].replace("\\|", "|").into();
+                    }
+                }
+                Event::DisplayMath(value) => {
+                    let source = &self.latex[local_range.clone()];
+                    if source.len() >= 4 {
+                        *value = source[2..source.len() - 2].replace("\\|", "|").into();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let k = self.swapped.partition_point(|&at| at < local_range.start);
+        let has_swapped = self.swapped.get(k).is_some_and(|&at| at < local_range.end);
+        if has_swapped {
+            match &mut event {
+                Event::Text(value)
+                | Event::Code(value)
+                | Event::InlineMath(value)
+                | Event::DisplayMath(value) => {
+                    if let Some(restored) = super::delims::unprotect(value) {
+                        *value = restored.into();
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if self.has_latex_delims
+            && let Event::DisplayMath(value) = event
+        {
+            let (inline, restored) = super::delims::restore(orig_slice, &value);
+            return if inline {
+                Event::InlineMath(restored.into_owned().into())
+            } else {
+                Event::DisplayMath(restored.into_owned().into())
+            };
+        }
+
+        event.into_static()
+    }
+}
+
+/// 对照原文过滤单个 `$...$` 数学事件：当开关关闭或右侧紧邻数字（货币 `$100`）时还原为纯文本。
+pub(super) fn filter_math_event<'a>(
+    event: Event<'a>,
+    range: &Range<usize>,
+    text: &'a str,
+    single_dollar: bool,
+) -> Event<'a> {
+    if matches!(event, Event::InlineMath(_))
+        && let Some(slice) = text.get(range.clone())
+        && slice.starts_with('$')
+        && !slice.starts_with("$$")
+        && (!single_dollar
+            || text
+                .as_bytes()
+                .get(range.end)
+                .is_some_and(u8::is_ascii_digit))
+    {
+        Event::Text(slice.into())
+    } else {
+        event
+    }
+}
+
+fn line_table_spans(line: &str, options: Options, single_dollar: bool) -> Vec<Range<usize>> {
+    if !line.contains('|') || !line.contains(['$', '`']) {
+        return Vec::new();
+    }
+    Parser::new_ext(line, options - Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .filter_map(|(event, range)| {
+            let event = filter_math_event(event, &range, line, single_dollar);
+            (matches!(
+                event,
+                Event::InlineMath(_) | Event::DisplayMath(_) | Event::Code(_)
+            ) && line[range.clone()].contains('|'))
+            .then_some(range)
+        })
+        .collect()
+}
+
+pub(super) fn table_spans(opts: crate::ParseOptions, line: &str) -> Vec<Range<usize>> {
+    if !line.contains('|')
+        || (!line.contains(['$', '`'])
+            && !line.contains("\\(")
+            && !line.contains("\\[")
+            && !line.contains("\\begin{"))
+    {
+        return Vec::new();
+    }
+    let opts = opts.effective();
+    let options = opts.cmark_options();
+    let (latex, _, _) = protected_latex(line, options, opts.math_latex_delimiters);
+    line_table_spans(&latex, options, opts.math_single_dollar)
+}
+
+fn mask_table_pipes(
+    latex: &str,
+    options: Options,
+    single_dollar: bool,
+) -> (Option<String>, Vec<Range<usize>>) {
+    if !options.contains(Options::ENABLE_TABLES)
+        || !latex.contains(['$', '`'])
+        || !latex.contains('|')
+    {
+        return (None, Vec::new());
+    }
+    let mut masked: Option<String> = None;
+    let mut candidates = Vec::new();
+    let mut start = 0;
+    for line in latex.split_inclusive('\n') {
+        for span in line_table_spans(line, options, single_dollar) {
+            let range = start + span.start..start + span.end;
+            let out = masked.get_or_insert_with(|| latex.to_owned());
+            let mut escaped = false;
+            for (i, byte) in latex[range.clone()].bytes().enumerate() {
+                if byte == b'|' && !escaped {
+                    let at = range.start + i;
+                    out.replace_range(at..at + 1, ":");
+                }
+                escaped = byte == b'\\' && !escaped;
+            }
+            candidates.push(range);
+        }
+        start += line.len();
+    }
+    let Some(mut masked) = masked else {
+        return (None, Vec::new());
+    };
+    let found = |list: &[Range<usize>], range: &Range<usize>| {
+        list.binary_search_by_key(&range.start, |r| r.start)
+            .is_ok_and(|i| list[i] == *range)
+    };
+    let mut table = false;
+    let mut confirmed = Vec::new();
+    for (event, range) in Parser::new_ext(&masked, options).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Table(_)) => table = true,
+            Event::End(TagEnd::Table) => table = false,
+            Event::InlineMath(_) | Event::DisplayMath(_) | Event::Code(_)
+                if table && found(&candidates, &range) =>
+            {
+                confirmed.push(range);
+            }
+            _ => {}
+        }
+    }
+    if confirmed.is_empty() {
+        return (None, confirmed);
+    }
+    for range in candidates {
+        if !found(&confirmed, &range) {
+            masked.replace_range(range.clone(), &latex[range]);
+        }
+    }
+    (Some(masked), confirmed)
+}
+
+/// O(n) 字节级预筛：判断非顶层围栏区域内是否存在同一段落里被反引号对夹住的 `$`。
+/// 仅在存在候选时才运行 `Parser` 精确提取 `Event::Code`，避免含 `$` 和代码块的长文重复解析。
+pub(super) fn has_code_dollar_candidate(source: &str) -> bool {
+    let mut fence: Option<(u8, usize)> = None;
+    let mut seen_tick = false;
+    let mut seen_dollar_after_tick = false;
+
+    for raw_line in source.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let bytes = line.as_bytes();
+        let lead = bytes.iter().take_while(|&&b| b == b' ').count();
+
+        if let Some((ch, len)) = fence {
+            if lead <= 3 {
+                let run = bytes[lead..].iter().take_while(|&&b| b == ch).count();
+                if run >= len
+                    && bytes[lead + run..]
+                        .iter()
+                        .all(|&b| matches!(b, b' ' | b'\t'))
+                {
+                    fence = None;
+                }
+            }
+            continue;
+        }
+
+        if lead <= 3
+            && let Some(&ch @ (b'`' | b'~')) = bytes.get(lead)
+        {
+            let run = bytes[lead..].iter().take_while(|&&b| b == ch).count();
+            if run >= 3 && (ch == b'~' || !bytes[lead + run..].contains(&b'`')) {
+                fence = Some((ch, run));
+                seen_tick = false;
+                seen_dollar_after_tick = false;
+                continue;
+            }
+        }
+
+        if bytes.iter().all(|&b| matches!(b, b' ' | b'\t')) {
+            seen_tick = false;
+            seen_dollar_after_tick = false;
+            continue;
+        }
+
+        for &b in bytes {
+            if b == b'`' {
+                if seen_dollar_after_tick {
+                    return true;
+                }
+                seen_tick = true;
+            } else if b == b'$' && seen_tick {
+                seen_dollar_after_tick = true;
+            }
+        }
+    }
+    false
+}
+
+/// 在启用数学公式解析前，把合法 `CommonMark` 行内代码（`` `...` ``）内的 `$` 临时替换为等长控制字符，
+/// 防止前面的价格 `$25` 跨越反引号与代码里的 `$` 误配成行内公式（例如 ``价格 $25，示例 `$x$`。``）。
+fn protect_code_dollars(source: &str, options: Options) -> (Cow<'_, str>, Vec<usize>) {
+    if !source.contains('$') || !source.contains('`') || !has_code_dollar_candidate(source) {
+        return (Cow::Borrowed(source), Vec::new());
+    }
+    let sentinel = super::delims::CODE_DOLLAR_SENTINEL;
+    let scan_opts = options - Options::ENABLE_MATH - Options::ENABLE_TABLES;
+    let mut out: Option<Vec<u8>> = None;
+    let mut swapped = Vec::new();
+    for (event, range) in Parser::new_ext(source, scan_opts).into_offset_iter() {
+        if !matches!(event, Event::Code(_)) {
+            continue;
+        }
+        let slice = source.as_bytes()[range.clone()].as_ref();
+        if !slice.contains(&b'$') || slice.contains(&sentinel) {
+            continue;
+        }
+        let buf = out.get_or_insert_with(|| source.as_bytes().to_vec());
+        for (i, &b) in slice.iter().enumerate() {
+            if b == b'$' {
+                let at = range.start + i;
+                buf[at] = sentinel;
+                swapped.push(at);
+            }
+        }
+    }
+    match out {
+        Some(bytes) => (
+            Cow::Owned(String::from_utf8(bytes).unwrap_or_else(|_| source.to_owned())),
+            swapped,
+        ),
+        None => (Cow::Borrowed(source), swapped),
+    }
+}
+
+// The full parser and the immediate editing path must mask exactly the same
+// delimiters, even when the user disables math or selects strict Markdown.
+fn protected_latex(
+    source: &str,
+    options: Options,
+    latex_delims: bool,
+) -> (Cow<'_, str>, bool, Vec<usize>) {
+    if !options.contains(Options::ENABLE_MATH) {
+        return (Cow::Borrowed(source), false, Vec::new());
+    }
+    let (code_safe, mut code_swapped) = protect_code_dollars(source, options);
+    let (masked_delims, has_latex_delims) = if latex_delims {
+        match code_safe {
+            Cow::Borrowed(text) => {
+                let masked = super::delims::mask(text, options);
+                let has = matches!(masked, Cow::Owned(_));
+                (masked, has)
+            }
+            Cow::Owned(owned) => match super::delims::mask(&owned, options) {
+                Cow::Borrowed(_) => (Cow::Owned(owned), false),
+                Cow::Owned(masked) => (Cow::Owned(masked), true),
+            },
+        }
+    } else {
+        (code_safe, false)
+    };
+    let (latex, mut swapped) = match masked_delims {
+        Cow::Borrowed(text) => super::delims::protect(text),
+        Cow::Owned(masked) => {
+            let (protected, swapped) = super::delims::protect(&masked);
+            (Cow::Owned(protected.into_owned()), swapped)
+        }
+    };
+    if !code_swapped.is_empty() {
+        if swapped.is_empty() {
+            swapped = code_swapped;
+        } else {
+            swapped.append(&mut code_swapped);
+            swapped.sort_unstable();
+        }
+    }
+    (latex, has_latex_delims, swapped)
+}
+
+fn protect(
+    source: &str,
+    options: Options,
+    single_dollar: bool,
+    latex_delims: bool,
+) -> Option<Protected> {
+    let (latex, has_latex_delims, swapped) = protected_latex(source, options, latex_delims);
+    let (table_masked, table_spans) = mask_table_pipes(&latex, options, single_dollar);
+    if !has_latex_delims && swapped.is_empty() && table_masked.is_none() {
+        return None;
+    }
+    let latex_owned = latex.into_owned();
+    let text = table_masked.unwrap_or_else(|| latex_owned.clone());
+    Some(Protected {
+        text,
+        latex: latex_owned,
+        has_latex_delims,
+        swapped,
+        table_spans,
+    })
+}
+
+// 在解析器仍持有当前片段的定义表时定位引用，避免二次解析或在代码块中查找同名标签。
+struct OffsetEvents<'a, const REWRITE: bool>(pulldown_cmark::OffsetIter<'a>);
+
+impl<'a, const REWRITE: bool> Iterator for OffsetEvents<'a, REWRITE> {
+    type Item = (Event<'a>, Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        use pulldown_cmark::LinkType;
+        let (event, mut range) = self.0.next()?;
+        if REWRITE
+            && let Event::Start(Tag::Link { link_type, id, .. } | Tag::Image { link_type, id, .. }) =
+                &event
+            && matches!(
+                link_type,
+                LinkType::Reference | LinkType::Collapsed | LinkType::Shortcut
+            )
+            && let Some(def) = self.0.reference_definitions().get(id)
+        {
+            range = def.span.clone();
+        }
+        Some((event, range))
+    }
+}
+
+enum SourceEvents<'a, const REWRITE: bool> {
+    Direct {
+        iter: Box<OffsetEvents<'a, REWRITE>>,
+        text: &'a str,
+        single_dollar: bool,
+    },
+    Buffered(std::vec::IntoIter<(Event<'a>, Range<usize>)>),
+}
+
+impl<'a, const REWRITE: bool> Iterator for SourceEvents<'a, REWRITE> {
+    type Item = (Event<'a>, Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Direct {
+                iter,
+                text,
+                single_dollar,
+            } => {
+                let (event, range) = iter.next()?;
+                let event = filter_math_event(event, &range, text, *single_dollar);
+                Some((event, range))
+            }
+            Self::Buffered(iter) => iter.next(),
+        }
+    }
+}
+
+/// 按默认全能力（保留表格、LaTeX 定界符与单美元符规则）生成底层事件流。
+pub(crate) fn source_events(
+    text: &str,
+    options: Options,
+) -> impl Iterator<Item = (Event<'_>, Range<usize>)> + '_ {
+    source_events_inner::<false>(text, options, true, true)
+}
+
+/// 仅用于路径改写，链接和图片的起始事件返回包含目标地址的源码范围。
+pub(super) fn rewrite_events(
+    text: &str,
+    options: Options,
+) -> impl Iterator<Item = (Event<'_>, Range<usize>)> + '_ {
+    source_events_inner::<true>(text, options, true, true)
+}
+
+/// 按 [`ParseOptions`](crate::ParseOptions) 生成带原文字节范围的 Markdown 事件流。
+/// 解析、光标揭示、选区和导出共用这些范围，紧排上下标的起止事件覆盖完整标记。
+pub fn source_events_with(
+    text: &str,
+    opts: super::ParseOptions,
+) -> impl Iterator<Item = (Event<'_>, Range<usize>)> + '_ {
+    let eff = opts.effective();
+    let events = source_events_inner::<false>(
+        text,
+        eff.cmark_options(),
+        eff.math_single_dollar,
+        eff.math_latex_delimiters,
+    );
+    super::scripts::expand(text, events, eff.super_sub)
+}
+
+fn source_events_inner<const REWRITE: bool>(
+    text: &str,
+    options: Options,
+    single_dollar: bool,
+    latex_delims: bool,
+) -> impl Iterator<Item = (Event<'_>, Range<usize>)> + '_ {
+    if let Some(chunks) = super::transient::split_transient_chunks(text) {
+        let mut events = Vec::new();
+        for chunk in chunks {
+            match chunk {
+                super::transient::Chunk::Parse(range) => events.extend(parse_events::<REWRITE>(
+                    text,
+                    range,
+                    options,
+                    single_dollar,
+                    latex_delims,
+                )),
+                super::transient::Chunk::Literal(range) => {
+                    events.push((Event::Start(Tag::Paragraph), range.clone()));
+                    events.push((Event::Text(text[range.clone()].into()), range.clone()));
+                    events.push((Event::End(TagEnd::Paragraph), range));
+                }
+            }
+        }
+        return SourceEvents::Buffered(events.into_iter());
+    }
+    if let Some(protected) = protect(text, options, single_dollar, latex_delims) {
+        return SourceEvents::Buffered(
+            protected_events::<REWRITE>(text, 0, options, single_dollar, &protected).into_iter(),
+        );
+    }
+    SourceEvents::Direct {
+        iter: Box::new(OffsetEvents::<REWRITE>(
+            Parser::new_ext(text, options).into_offset_iter(),
+        )),
+        text,
+        single_dollar,
+    }
+}
+
+fn parse_events<const REWRITE: bool>(
+    text: &str,
+    range: Range<usize>,
+    options: Options,
+    single_dollar: bool,
+    latex_delims: bool,
+) -> Vec<(Event<'_>, Range<usize>)> {
+    let base = range.start;
+    if let Some(protected) = protect(&text[range.clone()], options, single_dollar, latex_delims) {
+        return protected_events::<REWRITE>(text, base, options, single_dollar, &protected);
+    }
+    OffsetEvents::<REWRITE>(Parser::new_ext(&text[range], options).into_offset_iter())
+        .map(|(event, range)| {
+            let range = (base + range.start)..(base + range.end);
+            (filter_math_event(event, &range, text, single_dollar), range)
+        })
+        .collect()
+}
+
+fn protected_events<'a, const REWRITE: bool>(
+    text: &'a str,
+    base: usize,
+    options: Options,
+    single_dollar: bool,
+    protected: &Protected,
+) -> Vec<(Event<'a>, Range<usize>)> {
+    OffsetEvents::<REWRITE>(Parser::new_ext(&protected.text, options).into_offset_iter())
+        .map(|(event, local_range)| {
+            let range = (base + local_range.start)..(base + local_range.end);
+            let event = protected.restore(event, &local_range, &text[range.clone()]);
+            (filter_math_event(event, &range, text, single_dollar), range)
+        })
+        .collect()
+}

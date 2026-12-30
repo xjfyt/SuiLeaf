@@ -22,3 +22,6 @@
 *.a binary
 *.so binary
 *.dylib binary
+
+# 上游 Markdown 测试样本用行尾空格验证硬换行及空白段落。
+third_party/plinth/crates/plinth-markdown/testdata/**/*.md whitespace=-blank-at-eol,-blank-at-eof

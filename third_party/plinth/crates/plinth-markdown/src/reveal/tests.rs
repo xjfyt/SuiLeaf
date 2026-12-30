@@ -1,0 +1,222 @@
+//! `reveal` 的测试：只显示光标所在元素的标记，续行去掉容器的标记。
+
+use super::*;
+
+/// 返回光标位于 `text` 的 `|` 处时显示的文字，标记用 `‹›` 括起。
+fn shown(text: &str) -> String {
+    let caret = text.find('|').unwrap();
+    let text = text.replace('|', "");
+    let (Block::Paragraph(inline) | Block::Heading(_, inline)) =
+        reveal(&text, Some(caret), None, false)
+    else {
+        panic!();
+    };
+    let mut out = String::new();
+    for (range, style) in inline.runs() {
+        let part = &inline.text[range];
+        if style.has(Style::SYNTAX) {
+            out.push_str(&format!("‹{part}›"));
+        } else {
+            out.push_str(part);
+        }
+    }
+    out
+}
+
+#[test]
+fn only_the_touched_element_shows_its_markers() {
+    // 未接触任何元素时，显示结果即排版后的文字。
+    assert_eq!(shown("|默认 **关** 和 `x`"), "默认 关 和 x");
+    assert_eq!(shown("默认 **关|** 和 `x`"), "默认 ‹**›关‹**› 和 x");
+    assert_eq!(shown("默认 **关** 和 |`x`"), "默认 关 和 ‹`›x‹`›");
+    assert_eq!(shown("见 [文档|](a.md)。"), "见 ‹[›文档‹](a.md)›。");
+    // 嵌套元素只显示被接触的各层。
+    assert_eq!(shown("**粗 *斜|* 粗**"), "‹**›粗 ‹*›斜‹*› 粗‹**›");
+    // 标题的 `#` 前缀在光标接触时不显露，仅显露标题内部的行内语法标记。
+    assert_eq!(shown("## 标|题"), "标题");
+    assert_eq!(shown("|## 标题"), "标题");
+    assert_eq!(shown("## |**粗体**"), "‹**›粗体‹**›");
+    // 裸 `##`（未敲空格）保持纯文本显示。
+    assert_eq!(shown("##|"), "##");
+    // 光标接触到的公式显示 LaTeX 原文。
+    assert_eq!(shown("设 $x|^2$。"), "设 ‹$›x^2‹$›。");
+    // 光标接触到的图片不再在行内展开原文，改由悬停按钮开启顶部源码抽屉。
+    let mark = super::super::IMAGE_MARK;
+    assert_eq!(shown("|![图](a.png)"), format!("{mark}"));
+    assert_eq!(shown("见 ![图](a.png) |尾"), format!("见 {mark} 尾"));
+}
+
+#[test]
+fn inline_code_backticks_carry_code_and_syntax_flags_while_math_does_not() {
+    let text = "`code`";
+    let Block::Paragraph(inline) = reveal(text, Some(0), None, false) else {
+        panic!("expected paragraph");
+    };
+    let runs: Vec<(&str, u16)> = inline
+        .runs()
+        .map(|(r, s)| (&inline.text[r], s.flags))
+        .collect();
+    assert_eq!(
+        runs,
+        vec![
+            ("`", Style::CODE | Style::SYNTAX),
+            ("code", Style::CODE),
+            ("`", Style::CODE | Style::SYNTAX),
+        ]
+    );
+
+    let math_text = "$x^2$";
+    let Block::Paragraph(math_inline) = reveal(math_text, Some(2), None, false) else {
+        panic!("expected paragraph");
+    };
+    for (r, s) in math_inline.runs() {
+        if &math_inline.text[r] == "$" {
+            assert_eq!(s.flags, Style::SYNTAX);
+        }
+    }
+}
+
+#[test]
+fn expanding_selection_across_a_quote_continuation_uses_source_offsets() {
+    let source = "前 **甲\r\n> 乙** 后";
+    let selected = source.find('甲').unwrap()..source.find("** 后").unwrap();
+    let expanded =
+        include_hidden_paragraph_markers(source, selected.clone(), None, Default::default());
+    assert_eq!(&source[expanded], "**甲\r\n> 乙**");
+    let caret = Some(source.find('甲').unwrap());
+    assert_eq!(
+        include_hidden_paragraph_markers(source, selected.clone(), caret, Default::default()),
+        selected
+    );
+}
+
+#[test]
+fn reveal_blocks_with_line_breaks_preserves_single_newlines_and_inline_syntax() {
+    let text = "第一点：更新文案。\n第二点：移除 ~~旧文~~。\n第三点：调整顺序。";
+    let blocks = reveal_blocks_with_line_breaks(text, Some(0), None, false, true);
+    let [Block::Paragraph(inline)] = blocks.as_slice() else {
+        panic!("expected single paragraph, got {blocks:?}");
+    };
+    assert_eq!(
+        inline.text,
+        "第一点：更新文案。\n第二点：移除 旧文。\n第三点：调整顺序。"
+    );
+    let third = inline.text.find("第三点").unwrap();
+    assert_eq!(inline.source_of(third), text.find("第三点"));
+
+    // Touching strikethrough reveals markers while keeping surrounding newlines intact.
+    let caret = text.find("旧文").unwrap();
+    let touched = reveal_blocks_with_line_breaks(text, Some(caret), None, false, true);
+    let [Block::Paragraph(inline)] = touched.as_slice() else {
+        panic!("expected single paragraph, got {touched:?}");
+    };
+    assert_eq!(inline.text, text);
+
+    // CRLF and quote continuations keep single breaks too.
+    let crlf = "第一行\r\n第二行";
+    let blocks = reveal_blocks_with_line_breaks(crlf, Some(0), None, false, true);
+    let [Block::Paragraph(inline)] = blocks.as_slice() else {
+        panic!();
+    };
+    assert_eq!(inline.text, "第一行\n第二行");
+    assert_eq!(
+        inline.source_of(inline.text.find("第二行").unwrap()),
+        crlf.find("第二行")
+    );
+
+    let quoted = "第一行\n> 第二行";
+    let blocks = reveal_blocks_with_line_breaks(quoted, Some(0), None, false, true);
+    let [Block::Paragraph(inline)] = blocks.as_slice() else {
+        panic!();
+    };
+    assert_eq!(inline.text, "第一行\n第二行");
+
+    // Disabled flag keeps CommonMark soft-break folding.
+    let folded = reveal_blocks_with_line_breaks("第一行\n第二行", Some(0), None, false, false);
+    let [Block::Paragraph(inline)] = folded.as_slice() else {
+        panic!();
+    };
+    assert_eq!(inline.text, "第一行第二行");
+}
+
+#[test]
+fn reveal_blocks_hidden_hides_markers_and_keeps_math_and_empty_heading() {
+    let opts = crate::ParseOptions::default();
+
+    // Bold, code, link URL, and inline math stay rendered even with caret inside each element.
+    let line = "**bold** and `code` and [link](https://example.com) and $x^2$";
+    for caret in [2, 14, 26, 56] {
+        let blocks = reveal_blocks_hidden(line, Some(caret), None, false, opts);
+        let [Block::Paragraph(inline)] = blocks.as_slice() else {
+            panic!("expected paragraph, got {blocks:?}");
+        };
+        assert_eq!(inline.text, "bold and code and link and x^2");
+        assert!(inline.runs.iter().any(|r| r.style.has(Style::MATH)));
+    }
+
+    // Heading prefix `# ` stays hidden when caret is on the heading, and empty heading stays a heading.
+    let h = "## Title";
+    let blocks = reveal_blocks_hidden(h, Some(3), None, false, opts);
+    let [Block::Heading(2, inline)] = blocks.as_slice() else {
+        panic!("expected heading 2, got {blocks:?}");
+    };
+    assert_eq!(inline.text, "Title");
+    assert_eq!(inline.source_of(0), Some(3));
+
+    let empty_h = "## ";
+    let blocks = reveal_blocks_hidden(empty_h, Some(3), None, false, opts);
+    let [Block::Heading(2, inline)] = blocks.as_slice() else {
+        panic!("expected empty heading 2, got {blocks:?}");
+    };
+    assert_eq!(inline.text, "");
+    assert_eq!(inline.source, 3);
+
+    // Trailing spaces and IME preedit are preserved accurately.
+    let spaced = "**hi** ";
+    let blocks = reveal_blocks_hidden(spaced, Some(spaced.len()), Some("中"), false, opts);
+    let [Block::Paragraph(inline)] = blocks.as_slice() else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(inline.text, "hi 中");
+
+    // Empty quote renders as clean paragraph without literal `>`.
+    let quote = "> ";
+    let blocks = reveal_blocks_hidden(quote, Some(2), None, true, opts);
+    let [Block::Paragraph(inline)] = blocks.as_slice() else {
+        panic!("expected paragraph");
+    };
+    assert_eq!(inline.text, "");
+    assert_eq!(inline.source, 2);
+}
+
+#[test]
+fn atx_heading_prefix_stays_hidden_and_leading_hashes_stay_literal() {
+    let opts = crate::ParseOptions::default();
+
+    // Non-empty heading with caret at content start (`## |Title`) keeps `## ` hidden and preserves H2.
+    let h = "## Title";
+    let blocks = reveal_blocks_with_options(h, Some(3), None, false, opts);
+    let [Block::Heading(2, inline)] = blocks.as_slice() else {
+        panic!("expected H2, got {blocks:?}");
+    };
+    assert_eq!(inline.text, "Title");
+    assert_eq!(inline.source_of(0), Some(3));
+
+    // Empty heading (`## `) keeps H2 and anchors caret after `## ` even when `hide_syntax` is false.
+    let empty_h = "## ";
+    let blocks = reveal_blocks_with_options(empty_h, Some(3), None, false, opts);
+    let [Block::Heading(2, inline)] = blocks.as_slice() else {
+        panic!("expected empty H2, got {blocks:?}");
+    };
+    assert_eq!(inline.text, "");
+    assert_eq!(inline.source, 3);
+
+    // Typing `#` or `### ` at heading start preserves level 2 and renders literal `#` in heading text.
+    let hashed = "## ### Title";
+    let blocks = reveal_blocks_with_options(hashed, Some(7), None, false, opts);
+    let [Block::Heading(2, inline)] = blocks.as_slice() else {
+        panic!("expected H2 on leading hash input, got {blocks:?}");
+    };
+    assert_eq!(inline.text, "### Title");
+    assert_eq!(inline.source_of(0), Some(3));
+}
